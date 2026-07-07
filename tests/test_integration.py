@@ -113,7 +113,7 @@ def test_storage_resolves_new_nfse_pdf_tree():
             reference_date=datetime(2026, 6, 15),
         )
 
-        assert target == Path(tempdir) / "NFSE" / "EMITIDAS" / "PDF" / "2026" / "06"
+        assert target == Path(tempdir) / "NFSE" / "EMITIDAS" / "PDF"
 
 
 def test_rebuild_nfse_structure_removes_legacy_dirs():
@@ -233,7 +233,7 @@ def test_saved_nfse_filenames_are_normalized_and_predictable(client):
     documents_payload = documents_response.json()
     assert documents_payload["total"] >= 1
     first_file = documents_payload["documents"][0]["file_name"]
-    assert first_file.startswith("NFSE_RECEBIDA_")
+    assert first_file.startswith("20")
     assert first_file.endswith(".xml")
     assert " " not in first_file
     assert "á" not in first_file.lower()

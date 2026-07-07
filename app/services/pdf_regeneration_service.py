@@ -137,11 +137,11 @@ class PdfRegenerationService:
 
     @staticmethod
     def _date_from_path(xml_path: Path) -> datetime | None:
+        stem = xml_path.stem
+        prefix = stem[:10]
         try:
-            year = int(xml_path.parent.parent.name)
-            month = int(xml_path.parent.name)
-            return datetime(year, month, 1, 9, 0)
-        except (ValueError, IndexError):
+            return datetime.strptime(prefix, "%Y-%m-%d")
+        except ValueError:
             return None
 
     def _write_valid_pdf(self, *, xml_path: Path, pdf_path: Path, parsed: ParsedNfseXml) -> None:

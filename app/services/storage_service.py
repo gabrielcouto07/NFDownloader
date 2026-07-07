@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from app.config import settings
 from app.services.pdf_service import validate_pdf_bytes, validate_pdf_file
-from app.utils import logger, sanitize_filename
+from app.utils import clean_cnpj, logger, sanitize_filename
 
 if TYPE_CHECKING:
     from app.clients.nfse_client import NfseRemoteDocument
@@ -37,23 +37,38 @@ class SaveOutcome:
 
 
 class StorageService:
-    """Persist XML/PDF files in the simplified shared NFS-e structure."""
+    """Persist XML/PDF files in the clean NFSE-only shared structure."""
 
-    FAMILY_ROOTS = ("NFE", "NFSE", "CTE", "MDFE")
     NFSE_STATUSES = ("EMITIDAS", "RECEBIDAS")
     NFSE_FILE_TYPES = ("XML", "PDF")
+    LEGACY_FAMILY_ROOTS = ("NFE", "CTE", "MDFE")
 
     def __init__(self, root_path: str | Path | None = None) -> None:
         self.base_dir, self.root_path, runtime_dir = self._resolve_paths(root_path)
         self.base_dir.mkdir(parents=True, exist_ok=True)
         self.root_path.mkdir(parents=True, exist_ok=True)
-        self.cache_dir = runtime_dir / "cache"
-        self.cache_dir.mkdir(parents=True, exist_ok=True)
-        self.quarantine_dir = runtime_dir / "quarantine"
-        self.quarantine_dir.mkdir(parents=True, exist_ok=True)
+
+        self.logs_dir = self.base_dir / "logs"
+        self.exports_dir = self.base_dir / ".exports"
+        self.network_quarantine_dir = self.base_dir / ".quarantine"
+        self.runtime_dir = runtime_dir
+        self.cache_dir = self.runtime_dir / "cache"
+        self.quarantine_dir = self.runtime_dir / "quarantine"
+
+        for path in (
+            self.logs_dir,
+            self.exports_dir,
+            self.network_quarantine_dir,
+            self.runtime_dir,
+            self.cache_dir,
+            self.quarantine_dir,
+        ):
+            path.mkdir(parents=True, exist_ok=True)
+
         self.collision_policy = str(getattr(settings, "nfse_collision_policy", "skip") or "skip").strip().lower()
         if self.collision_policy not in {"skip", "overwrite", "suffix"}:
             self.collision_policy = "skip"
+
         self.ensure_base_structure()
 
     def get_root_path(self) -> Path:
@@ -77,32 +92,157 @@ class StorageService:
             base_dir = candidate
             nfse_root = base_dir / "NFSE"
 
-        runtime_dir = base_dir / "CONFIG" / "NFSE_RUNTIME"
+        runtime_dir = (base_dir / ".runtime").resolve()
         return base_dir, nfse_root, runtime_dir
 
+    def _required_directories(self) -> list[Path]:
+        return [
+            self.logs_dir,
+            self.exports_dir,
+            self.network_quarantine_dir,
+            self.root_path / "EMITIDAS" / "XML",
+            self.root_path / "EMITIDAS" / "PDF",
+            self.root_path / "RECEBIDAS" / "XML",
+            self.root_path / "RECEBIDAS" / "PDF",
+        ]
+
+    def ensure_nfse_clean_structure(self, base_dir: str | Path | None = None) -> dict[str, Any]:
+        """Create and verify the deterministic NFSE directory structure."""
+        if base_dir is not None:
+            service = StorageService(base_dir)
+            return service.ensure_nfse_clean_structure()
+
+        created: list[str] = []
+        verified: list[str] = []
+        missing_after_check: list[str] = []
+
+        for path in self._required_directories():
+            existed_before = path.exists()
+            path.mkdir(parents=True, exist_ok=True)
+            if existed_before:
+                verified.append(str(path))
+            else:
+                created.append(str(path))
+            if not path.exists():
+                missing_after_check.append(str(path))
+
+        payload = {
+            "base_dir": str(self.base_dir),
+            "created": created,
+            "verified": verified,
+            "missing_after_check": missing_after_check,
+            "ok": not missing_after_check,
+        }
+
+        logger.info(
+            "Estrutura NFSE verificada. base_dir=%s created=%s verified=%s ok=%s",
+            self.base_dir,
+            len(created),
+            len(verified),
+            payload["ok"],
+        )
+        return payload
+
     def ensure_base_structure(self) -> None:
-        """Create the predictable directory skeleton used by the downloader."""
-        for folder in ("LOGS", "CONFIG"):
-            (self.base_dir / folder).mkdir(parents=True, exist_ok=True)
+        """Create the required clean NFSE structure."""
+        result = self.ensure_nfse_clean_structure()
+        if not result["ok"]:
+            missing = ", ".join(result["missing_after_check"])
+            raise RuntimeError(f"Falha ao criar a estrutura NFSE limpa: {missing}")
 
-        for family in ("NFE", "CTE", "MDFE"):
-            family_root = self.base_dir / family
-            (family_root / "XML").mkdir(parents=True, exist_ok=True)
-            (family_root / "PDF").mkdir(parents=True, exist_ok=True)
-            (family_root / "EVENTOS").mkdir(parents=True, exist_ok=True)
-            (family_root / "EXPORTACOES").mkdir(parents=True, exist_ok=True)
+    def audit_nfse_structure(self, base_dir: str | Path | None = None) -> dict[str, Any]:
+        """Inspect the storage root and report whether the NFSE structure is clean."""
+        if base_dir is not None:
+            service = StorageService(base_dir)
+            return service.audit_nfse_structure()
 
-        for status_dir in ("autorizadas", "canceladas", "resumos"):
-            (self.base_dir / "NFE" / "XML" / status_dir).mkdir(parents=True, exist_ok=True)
-        for status_dir in ("danfe", "canceladas"):
-            (self.base_dir / "NFE" / "PDF" / status_dir).mkdir(parents=True, exist_ok=True)
+        expected_folders = self._required_directories()
+        expected_root = {
+            self.logs_dir.resolve(),
+            self.exports_dir.resolve(),
+            self.network_quarantine_dir.resolve(),
+            self.root_path.resolve(),
+            (self.root_path / "EMITIDAS").resolve(),
+            (self.root_path / "RECEBIDAS").resolve(),
+            (self.root_path / "EMITIDAS" / "XML").resolve(),
+            (self.root_path / "EMITIDAS" / "PDF").resolve(),
+            (self.root_path / "RECEBIDAS" / "XML").resolve(),
+            (self.root_path / "RECEBIDAS" / "PDF").resolve(),
+        }
 
-        for status_dir in self.NFSE_STATUSES:
-            for file_type in self.NFSE_FILE_TYPES:
-                (self.base_dir / "NFSE" / status_dir / file_type).mkdir(parents=True, exist_ok=True)
+        unexpected_folders: list[str] = []
+        misplaced_files: list[str] = []
+        final_file_dirs = {
+            (self.root_path / "EMITIDAS" / "XML").resolve(),
+            (self.root_path / "EMITIDAS" / "PDF").resolve(),
+            (self.root_path / "RECEBIDAS" / "XML").resolve(),
+            (self.root_path / "RECEBIDAS" / "PDF").resolve(),
+        }
 
-        (self.base_dir / "EXPORTACOES" / "NFSE").mkdir(parents=True, exist_ok=True)
-        (self.base_dir / "EVENTOS" / "NFSE").mkdir(parents=True, exist_ok=True)
+        if self.base_dir.exists():
+            for path in self.base_dir.rglob("*"):
+                resolved = path.resolve()
+                if path.is_dir():
+                    if resolved in expected_root:
+                        continue
+                    if self._is_inside_allowed_support_folder(path):
+                        continue
+                    unexpected_folders.append(str(path))
+                elif path.is_file():
+                    if path.parent.resolve() in final_file_dirs:
+                        continue
+                    if self._is_inside_allowed_support_folder(path):
+                        continue
+                    misplaced_files.append(str(path))
+
+        clean = not unexpected_folders and not misplaced_files and all(path.exists() for path in expected_folders)
+        payload = {
+            "base_dir": str(self.base_dir),
+            "expected_folders": [{"path": str(path), "exists": path.exists()} for path in expected_folders],
+            "unexpected_folders": sorted(unexpected_folders),
+            "misplaced_files": sorted(misplaced_files),
+            "clean": clean,
+            "ok": clean,
+        }
+        logger.info(
+            "Auditoria NFSE concluida. base_dir=%s clean=%s unexpected=%s misplaced=%s",
+            self.base_dir,
+            clean,
+            len(unexpected_folders),
+            len(misplaced_files),
+        )
+        return payload
+
+    def audit_structure(self) -> dict[str, Any]:
+        """Backward-compatible alias for NFSE storage audit."""
+        return self.audit_nfse_structure()
+
+    def rebuild_clean_structure(self) -> dict[str, Any]:
+        """Ensure the final structure exists without attempting legacy migrations."""
+        result = self.ensure_nfse_clean_structure()
+        audit = self.audit_nfse_structure()
+        return {
+            "created": result["created"],
+            "verified": result["verified"],
+            "errors": result["missing_after_check"],
+            "clean": audit["clean"],
+        }
+
+    def rebuild_nfse_structure(self) -> Path:
+        """Delete and recreate only the clean NFSE tree."""
+        nfse_root = self.root_path.resolve()
+        base_root = self.base_dir.resolve()
+
+        if nfse_root == base_root or base_root not in nfse_root.parents:
+            raise ValueError(f"Caminho NFSE inseguro para limpeza: {nfse_root}")
+
+        if nfse_root.exists():
+            shutil.rmtree(nfse_root)
+            logger.warning("Estrutura NFSE anterior removida para recriacao limpa: %s", nfse_root)
+
+        self.ensure_base_structure()
+        logger.info("Estrutura NFSE limpa recriada em %s", nfse_root)
+        return nfse_root
 
     def resolve_document_directory(
         self,
@@ -111,24 +251,24 @@ class StorageService:
         status: str,
         reference_date: datetime | None = None,
     ) -> Path:
-        """Resolve the target directory from family, format, status and date."""
-        family = (document_family or "NFE").upper()
+        """Resolve the target directory from family, format and status."""
+        family = (document_family or "NFSE").upper()
         file_type = (file_format or "XML").upper()
-        normalized_status = (status or "autorizada").strip().lower()
+        normalized_status = (status or "recebida").strip().lower()
+
+        if family == "NFSE":
+            branch = "RECEBIDAS" if normalized_status in {"recebida", "recebido"} else "EMITIDAS"
+            path = self.root_path / branch / file_type
+            path.mkdir(parents=True, exist_ok=True)
+            return path
+
         reference = reference_date or datetime.now()
-
-        if family not in self.FAMILY_ROOTS:
-            family = "NFE"
-
         directory = self.base_dir / family / file_type
-        status_folder = self._resolve_status_folder(family, file_type, normalized_status)
-        if status_folder:
-            if family == "NFSE":
-                directory = self.base_dir / family / status_folder / file_type
-            else:
-                directory = directory / status_folder
-
-        directory = directory / f"{reference:%Y}" / f"{reference:%m}"
+        if family == "NFE":
+            status_folder = self._resolve_status_folder(family, file_type, normalized_status) or "autorizadas"
+            directory = directory / status_folder / f"{reference:%Y}" / f"{reference:%m}"
+        else:
+            directory = directory / f"{reference:%Y}" / f"{reference:%m}"
         directory.mkdir(parents=True, exist_ok=True)
         return directory
 
@@ -138,41 +278,30 @@ class StorageService:
         reference_date: datetime | None = None,
     ) -> Path:
         """Return the events directory for the chosen family."""
-        family = (document_family or "NFE").upper()
-        if family not in self.FAMILY_ROOTS:
-            family = "NFE"
-        reference = reference_date or datetime.now()
+        family = (document_family or "NFSE").upper()
         if family == "NFSE":
-            path = self.base_dir / "EVENTOS" / family / f"{reference:%Y}" / f"{reference:%m}"
+            path = self.exports_dir / "eventos"
         else:
+            reference = reference_date or datetime.now()
             path = self.base_dir / family / "EVENTOS" / f"{reference:%Y}" / f"{reference:%m}"
         path.mkdir(parents=True, exist_ok=True)
         return path
 
     def resolve_export_directory(
         self,
-        document_family: str = "NFE",
+        document_family: str = "NFSE",
         reference_date: datetime | None = None,
     ) -> Path:
-        """Return the export directory for a family and month."""
-        family = (document_family or "NFE").upper()
-        if family not in self.FAMILY_ROOTS:
-            family = "NFE"
-
-        reference = reference_date or datetime.now()
-        if family == "NFSE":
-            path = self.base_dir / "EXPORTACOES" / family / f"{reference:%Y}" / f"{reference:%m}"
-        else:
-            path = self.base_dir / family / "EXPORTACOES" / f"{reference:%Y}" / f"{reference:%m}"
-        path.mkdir(parents=True, exist_ok=True)
-        return path
+        """Return the export directory."""
+        _ = document_family, reference_date
+        self.exports_dir.mkdir(parents=True, exist_ok=True)
+        return self.exports_dir
 
     def resolve_logs_directory(self, reference_date: datetime | None = None) -> Path:
-        """Return the shared logs directory by month."""
-        reference = reference_date or datetime.now()
-        path = self.base_dir / "LOGS" / f"{reference:%Y}" / f"{reference:%m}"
-        path.mkdir(parents=True, exist_ok=True)
-        return path
+        """Return the shared logs directory."""
+        _ = reference_date
+        self.logs_dir.mkdir(parents=True, exist_ok=True)
+        return self.logs_dir
 
     def save_document(
         self,
@@ -186,7 +315,7 @@ class StorageService:
         extension: str | None = None,
         file_name: str | None = None,
     ) -> Path:
-        """Persist an XML or PDF file in the mapped directory tree."""
+        """Persist a compatibility XML/PDF file outside the main NFSE flow."""
         normalized_format = (file_format or "XML").upper()
         if normalized_format == "PDF":
             if isinstance(content, str):
@@ -200,7 +329,6 @@ class StorageService:
             status=status,
             reference_date=reference_date,
         )
-
         ext = (extension or normalized_format or "xml").lower()
         filename = sanitize_filename(file_name) if file_name else self._build_legacy_filename(
             nsu=nsu,
@@ -210,7 +338,6 @@ class StorageService:
             extension=ext,
         )
         file_path, had_collision = self._ensure_unique_path(directory / filename)
-
         if had_collision:
             logger.warning("Colisao de nome detectada. Novo caminho definido com sufixo: %s", file_path)
 
@@ -219,15 +346,11 @@ class StorageService:
         else:
             file_path.write_text(content, encoding="utf-8")
 
-        logger.info("Arquivo salvo em %s", file_path)
+        logger.info("Arquivo salvo. family=%s formato=%s caminho=%s", document_family, normalized_format, file_path)
         return file_path
 
-    def save_event_xml(
-        self,
-        *args,
-        **kwargs,
-    ) -> Path:
-        """Persist an event XML in the dedicated EVENTOS tree."""
+    def save_event_xml(self, *args, **kwargs) -> Path:
+        """Persist an event XML in the technical export area."""
         if args and len(args) >= 3:
             content = args[0]
             nsu = args[1]
@@ -237,10 +360,8 @@ class StorageService:
             nsu = kwargs["nsu"]
             access_key = kwargs.get("access_key")
 
-        document_family = kwargs.get("document_family", kwargs.get("family", "NFE"))
-        reference_date = kwargs.get("reference_date")
-
-        directory = self.resolve_events_directory(document_family, reference_date)
+        document_family = kwargs.get("document_family", kwargs.get("family", "NFSE"))
+        directory = self.resolve_events_directory(document_family)
         filename = self._build_legacy_filename(
             nsu=nsu,
             access_key=access_key,
@@ -248,21 +369,19 @@ class StorageService:
             file_format="XML",
             extension="xml",
         )
-        file_path, had_collision = self._ensure_unique_path(directory / filename)
-        if had_collision:
-            logger.warning("Colisao de nome detectada para evento. Novo caminho definido com sufixo: %s", file_path)
+        file_path, _ = self._ensure_unique_path(directory / filename)
         file_path.write_text(content, encoding="utf-8")
-        logger.info("Evento salvo em %s", file_path)
+        logger.info("Evento XML salvo em %s", file_path)
         return file_path
 
     def save_export_file(
         self,
         content: bytes,
         filename: str,
-        document_family: str = "NFE",
+        document_family: str = "NFSE",
         reference_date: datetime | None = None,
     ) -> Path:
-        """Save a generated ZIP export."""
+        """Save a generated export file."""
         directory = self.resolve_export_directory(document_family, reference_date)
         file_path, _ = self._ensure_unique_path(directory / sanitize_filename(filename))
         file_path.write_bytes(content)
@@ -275,216 +394,41 @@ class StorageService:
         filename: str,
         reference_date: datetime | None = None,
     ) -> Path:
-        """Save an auxiliary processing log file."""
+        """Save an auxiliary log file."""
         directory = self.resolve_logs_directory(reference_date)
         file_path, _ = self._ensure_unique_path(directory / sanitize_filename(filename))
         file_path.write_text(log_content, encoding="utf-8")
         return file_path
 
-    def list_files(
-        self,
-        document_family: str = "NFE",
-        file_format: str = "XML",
-    ) -> list[Path]:
-        """List files recursively for a family and format."""
-        family = (document_family or "NFE").upper()
+    def list_files(self, document_family: str = "NFSE", file_format: str = "XML") -> list[Path]:
+        """List files recursively for the requested family and format."""
+        family = (document_family or "NFSE").upper()
         file_type = (file_format or "XML").upper()
         if family == "NFSE":
-            directory = self.base_dir / family
+            directory = self.root_path
         else:
             directory = self.base_dir / family / file_type
         if not directory.exists():
             return []
         return [path for path in directory.rglob("*") if path.is_file()]
 
-    def get_storage_info(self) -> dict:
-        """Return quick info used by diagnostics or tests."""
-        info = {
+    def get_storage_info(self) -> dict[str, Any]:
+        """Return quick info about the current clean storage structure."""
+        required = self._required_directories()
+        return {
             "base_dir": str(self.base_dir),
+            "nfse_root": str(self.root_path),
+            "logs_dir": str(self.logs_dir),
+            "exports_dir": str(self.exports_dir),
+            "quarantine_dir": str(self.network_quarantine_dir),
             "exists": self.base_dir.exists(),
-            "families": {},
+            "required_folders_exist": all(path.exists() for path in required),
+            "required_folders": [str(path) for path in required],
+            "writable": self._is_writable(self.base_dir),
         }
-
-        for family in self.FAMILY_ROOTS:
-            family_root = self.base_dir / family
-            files = [path for path in family_root.rglob("*") if path.is_file()] if family_root.exists() else []
-            info["families"][family] = {
-                "path": str(family_root),
-                "file_count": len(files),
-                "size_bytes": sum(path.stat().st_size for path in files),
-            }
-
-        return info
-
-    def audit_structure(self) -> dict:
-        """Inspect the NFSE tree and report unexpected folders and misplaced files."""
-        nfse_root = self.base_dir / "NFSE"
-        expected_paths = [
-            nfse_root / "EMITIDAS" / "XML",
-            nfse_root / "EMITIDAS" / "PDF",
-            nfse_root / "RECEBIDAS" / "XML",
-            nfse_root / "RECEBIDAS" / "PDF",
-        ]
-        expected_set = set(expected_paths)
-
-        audit = {
-            "expected_folders": [
-                {"path": str(path), "exists": path.exists()}
-                for path in expected_paths
-            ],
-            "unexpected_folders": [],
-            "misplaced_files": [],
-        }
-
-        if not nfse_root.exists():
-            return audit
-
-        for path in nfse_root.rglob("*"):
-            if path.is_dir() and path not in expected_set:
-                audit["unexpected_folders"].append(str(path))
-                logger.warning("Pasta inesperada encontrada no NFSE root: %s", path)
-            elif path.is_file() and path.parent not in expected_set:
-                audit["misplaced_files"].append(str(path))
-                logger.warning("Arquivo fora da estrutura esperada encontrado: %s", path)
-
-        return audit
-
-    def rebuild_clean_structure(self) -> dict:
-        """Move misplaced files into the clean NFSE structure and remove empty legacy folders."""
-        audit = self.audit_structure()
-        moved = 0
-        removed_folders = 0
-        errors: list[str] = []
-
-        for file_path_text in audit["misplaced_files"]:
-            file_path = Path(file_path_text)
-            try:
-                target_dir = self._resolve_nfse_clean_target(file_path)
-                if target_dir is None:
-                    errors.append(f"Nao foi possivel inferir destino para {file_path}")
-                    continue
-
-                target_dir.mkdir(parents=True, exist_ok=True)
-                target_path = self._ensure_unique_path(target_dir / file_path.name)[0]
-                shutil.move(str(file_path), str(target_path))
-                logger.info("Arquivo movido para estrutura limpa: %s -> %s", file_path, target_path)
-                moved += 1
-            except Exception as exc:
-                error_message = f"Falha ao mover {file_path}: {exc}"
-                logger.error(error_message)
-                errors.append(error_message)
-
-        for folder_text in sorted(audit["unexpected_folders"], key=lambda value: len(Path(value).parts), reverse=True):
-            folder = Path(folder_text)
-            try:
-                if folder.exists() and folder.is_dir() and not any(folder.iterdir()):
-                    folder.rmdir()
-                    logger.info("Pasta inesperada removida por estar vazia: %s", folder)
-                    removed_folders += 1
-            except Exception as exc:
-                error_message = f"Falha ao remover pasta {folder}: {exc}"
-                logger.error(error_message)
-                errors.append(error_message)
-
-        return {"moved": moved, "removed_folders": removed_folders, "errors": errors}
-
-    def rebuild_nfse_structure(self) -> Path:
-        """Delete and recreate only the NFS-e tree in the simplified layout."""
-        nfse_root = (self.base_dir / "NFSE").resolve()
-        base_root = self.base_dir.resolve()
-
-        if nfse_root == base_root or base_root not in nfse_root.parents:
-            raise ValueError(f"Caminho NFSE inseguro para limpeza: {nfse_root}")
-
-        if nfse_root.exists():
-            shutil.rmtree(nfse_root)
-            logger.warning("Estrutura antiga de NFS-e removida para recriacao limpa: %s", nfse_root)
-
-        for status_dir in self.NFSE_STATUSES:
-            for file_type in self.NFSE_FILE_TYPES:
-                (nfse_root / status_dir / file_type).mkdir(parents=True, exist_ok=True)
-
-        logger.info("Estrutura simplificada de NFS-e recriada em %s", nfse_root)
-        return nfse_root
-
-    def _resolve_nfse_clean_target(self, file_path: Path) -> Path | None:
-        suffix = file_path.suffix.lower()
-        if suffix not in {".xml", ".pdf"}:
-            return None
-
-        status = None
-        for ancestor in file_path.parents:
-            if ancestor.name.upper() in self.NFSE_STATUSES:
-                status = ancestor.name.upper()
-                break
-
-        if status is None:
-            return None
-
-        file_type = "XML" if suffix == ".xml" else "PDF"
-        return self.base_dir / "NFSE" / status / file_type
-
-    @staticmethod
-    def _build_legacy_filename(
-        nsu: str,
-        access_key: str | None,
-        document_family: str,
-        file_format: str,
-        extension: str,
-    ) -> str:
-        base_name = f"{nsu}_{access_key}" if access_key else f"{document_family}_{file_format}_{nsu}"
-        return sanitize_filename(f"{base_name}.{extension}")
-
-    @staticmethod
-    def _ensure_unique_path(file_path: Path) -> tuple[Path, bool]:
-        if not file_path.exists():
-            return file_path, False
-
-        counter = 1
-        while True:
-            candidate = file_path.with_name(f"{file_path.stem}_{counter}{file_path.suffix}")
-            if not candidate.exists():
-                return candidate, True
-            counter += 1
-
-    @staticmethod
-    def _resolve_status_folder(
-        document_family: str,
-        file_format: str,
-        status: str,
-    ) -> Optional[str]:
-        nfe_xml = {
-            "autorizada": "autorizadas",
-            "autorizado": "autorizadas",
-            "cancelada": "canceladas",
-            "cancelado": "canceladas",
-            "resumo": "resumos",
-            "resumida": "resumos",
-        }
-        nfe_pdf = {
-            "autorizada": "danfe",
-            "autorizado": "danfe",
-            "cancelada": "canceladas",
-            "cancelado": "canceladas",
-        }
-        nfse = {
-            "emitida": "EMITIDAS",
-            "emitido": "EMITIDAS",
-            "recebida": "RECEBIDAS",
-            "recebido": "RECEBIDAS",
-        }
-
-        if document_family == "NFE" and file_format == "XML":
-            return nfe_xml.get(status, "autorizadas")
-        if document_family == "NFE" and file_format == "PDF":
-            return nfe_pdf.get(status, "danfe")
-        if document_family == "NFSE":
-            return nfse.get(status, "RECEBIDAS")
-
-        return None
 
     def save_xml(self, *args: Any, **kwargs: Any) -> SaveOutcome | Path:
-        """Save either an operational NFS-e XML or a legacy NF-e XML payload."""
+        """Save either an operational NFS-e XML or a legacy payload."""
         if args and len(args) >= 2 and self._looks_like_nfse_document(args[0]):
             document = args[0]
             xml_content = args[1]
@@ -499,7 +443,7 @@ class StorageService:
         return self._save_legacy_document(file_format="XML", extension="xml", args=args, kwargs=kwargs)
 
     def save_raw_xml_cache(self, document: "NfseRemoteDocument", xml_content: str) -> SaveOutcome:
-        """Keep the raw DFe XML by NSU for audit/reclassification without polluting final folders."""
+        """Keep the raw DFe XML by NSU in the local technical cache."""
         payload = xml_content.encode("utf-8")
         content_hash = hashlib.sha256(payload).hexdigest()
         identifier = document.nsu if document.nsu is not None else document.access_key or document.document_id
@@ -521,6 +465,7 @@ class StorageService:
             target_path = self._build_collision_path(target_path)
 
         target_path.write_bytes(payload)
+        logger.info("XML bruto cacheado. caminho=%s", target_path)
         return SaveOutcome(
             status="saved",
             path=target_path,
@@ -530,7 +475,7 @@ class StorageService:
         )
 
     def save_pdf(self, *args: Any, **kwargs: Any) -> SaveOutcome | Path:
-        """Save either an operational NFS-e PDF or a legacy NF-e PDF payload."""
+        """Save either an operational NFS-e PDF or a legacy payload."""
         if args and len(args) >= 2 and self._looks_like_nfse_document(args[0]):
             document = args[0]
             pdf_content = args[1]
@@ -552,8 +497,8 @@ class StorageService:
         content = kwargs["content"] if "content" in kwargs else args[0]
         nsu = kwargs["nsu"] if "nsu" in kwargs else args[1]
         access_key = kwargs.get("access_key", args[2] if len(args) > 2 else None)
-        document_family = kwargs.get("document_family", kwargs.get("family", args[3] if len(args) > 3 else "NFE"))
-        status = kwargs.get("status", args[4] if len(args) > 4 else "autorizada")
+        document_family = kwargs.get("document_family", kwargs.get("family", args[3] if len(args) > 3 else "NFSE"))
+        status = kwargs.get("status", args[4] if len(args) > 4 else "recebida")
         reference_date = kwargs.get("reference_date", args[5] if len(args) > 5 else None)
         file_name = kwargs.get("file_name", args[6] if len(args) > 6 else None)
         return self.save_document(
@@ -568,21 +513,11 @@ class StorageService:
             file_name=file_name,
         )
 
-    def _save_bytes(
-        self,
-        *,
-        document: "NfseRemoteDocument",
-        file_format: str,
-        payload: bytes,
-    ) -> SaveOutcome:
+    def _save_bytes(self, *, document: "NfseRemoteDocument", file_format: str, payload: bytes) -> SaveOutcome:
         if document.query_type not in {"recebidas", "emitidas"}:
             raise ValueError("Documento sem classificacao segura nao deve ser salvo na pasta final.")
 
-        directory = self._resolve_target_directory(
-            query_type=document.query_type,
-            file_format=file_format,
-            issue_date=document.issue_date,
-        )
+        directory = self._resolve_target_directory(query_type=document.query_type, file_format=file_format)
         filename = self._build_filename(document=document, file_format=file_format)
         content_hash = hashlib.sha256(payload).hexdigest()
         target_path = directory / filename
@@ -606,6 +541,7 @@ class StorageService:
                 return existing_outcome
 
         target_path.write_bytes(payload)
+        logger.info("XML salvo. nsu=%s numero=%s caminho=%s", document.nsu, document.number, target_path)
         return SaveOutcome(
             status="saved",
             path=target_path,
@@ -614,24 +550,16 @@ class StorageService:
             message="Arquivo salvo com sucesso.",
         )
 
-    def _save_pdf_bytes(
-        self,
-        *,
-        document: "NfseRemoteDocument",
-        payload: bytes,
-    ) -> SaveOutcome:
+    def _save_pdf_bytes(self, *, document: "NfseRemoteDocument", payload: bytes) -> SaveOutcome:
         if document.query_type not in {"recebidas", "emitidas"}:
             raise ValueError("Documento sem classificacao segura nao deve ser salvo na pasta final.")
 
         validation = validate_pdf_bytes(payload)
         if not validation.valid:
+            logger.warning("PDF invalido ignorado. nsu=%s motivo=%s", document.nsu, validation.reason)
             raise ValueError(f"PDF invalido nao sera salvo: {validation.reason}")
 
-        directory = self._resolve_target_directory(
-            query_type=document.query_type,
-            file_format="PDF",
-            issue_date=document.issue_date,
-        )
+        directory = self._resolve_target_directory(query_type=document.query_type, file_format="PDF")
         filename = self._build_filename(document=document, file_format="PDF")
         target_path = directory / filename
         content_hash = hashlib.sha256(payload).hexdigest()
@@ -663,10 +591,11 @@ class StorageService:
         temp_validation = validate_pdf_file(temp_path)
         if not temp_validation.valid:
             self.quarantine_pdf(temp_path, reason=temp_validation.reason or "pdf_temporario_invalido")
+            logger.warning("PDF temporario invalido ignorado. nsu=%s motivo=%s", document.nsu, temp_validation.reason)
             raise ValueError(f"PDF temporario invalido: {temp_validation.reason}")
 
         temp_path.replace(target_path)
-        logger.info("PDF validado e movido para destino final. final=%s", target_path)
+        logger.info("PDF salvo. nsu=%s numero=%s caminho=%s", document.nsu, document.number, target_path)
         return SaveOutcome(
             status="saved",
             path=target_path,
@@ -676,45 +605,38 @@ class StorageService:
         )
 
     def quarantine_pdf(self, file_path: Path, *, reason: str) -> Path | None:
-        """Move an invalid PDF to the quarantine tree, preserving the relative path when possible."""
+        """Move an invalid PDF to the shared quarantine tree."""
         if not file_path.exists():
             return None
         timestamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
-        try:
-            relative = file_path.relative_to(self.root_path)
-        except ValueError:
-            relative = Path(file_path.name)
-        target = self.quarantine_dir / "pdf_blank" / timestamp / relative
+        target = self.network_quarantine_dir / "pdf_invalid" / timestamp / file_path.name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(file_path), str(target))
         logger.warning("PDF movido para quarentena. origem=%s destino=%s motivo=%s", file_path, target, reason)
         return target
 
-    def _resolve_target_directory(
-        self,
-        *,
-        query_type: str,
-        file_format: str,
-        issue_date: datetime,
-    ) -> Path:
+    def _resolve_target_directory(self, *, query_type: str, file_format: str) -> Path:
         branch = "RECEBIDAS" if query_type == "recebidas" else "EMITIDAS"
-        directory = self.root_path / branch / file_format.upper() / f"{issue_date:%Y}" / f"{issue_date:%m}"
+        directory = self.root_path / branch / file_format.upper()
         directory.mkdir(parents=True, exist_ok=True)
         return directory
 
     @staticmethod
     def _build_filename(document: "NfseRemoteDocument", file_format: str) -> str:
-        document_type = "RECEBIDA" if document.query_type == "recebidas" else "EMITIDA"
-        principal_cnpj = (
-            document.issuer_cnpj if document.query_type == "recebidas" else document.recipient_cnpj
+        issue_date = document.issue_date.strftime("%Y-%m-%d")
+        principal_cnpj = clean_cnpj(
+            document.issuer_cnpj if document.query_type == "recebidas" else document.recipient_cnpj or ""
         ) or "SEM_CNPJ"
-        number = document.number or document.access_key or f"NSU{document.nsu or 0}"
-        base_name = sanitize_filename(
-            f"NFSE_{document_type}_{document.issue_date:%Y-%m-%d}_{principal_cnpj}_{number}"
-        )
+        number_part = sanitize_filename(str(document.number or f"NSU{document.nsu or document.document_id or 'SEM_NUMERO'}"))
+        key_part = ""
+        if document.access_key:
+            key_part = f"_{sanitize_filename(str(document.access_key)[-8:])}"
+        elif document.nsu is not None:
+            key_part = f"_NSU{document.nsu}"
+
         suffix = f".{file_format.lower()}"
-        safe_stem = base_name[: max(1, 200 - len(suffix))]
-        return f"{safe_stem}{suffix}"
+        stem = sanitize_filename(f"{issue_date}_{principal_cnpj}_NFSE_{number_part}{key_part}")
+        return f"{stem[: max(1, 200 - len(suffix))]}{suffix}"
 
     @staticmethod
     def _looks_like_nfse_document(candidate: Any) -> bool:
@@ -773,6 +695,51 @@ class StorageService:
             for chunk in iter(lambda: handle.read(1024 * 1024), b""):
                 digest.update(chunk)
         return digest.hexdigest()
+
+    @staticmethod
+    def _resolve_status_folder(document_family: str, file_format: str, status: str) -> Optional[str]:
+        nfe_xml = {
+            "autorizada": "autorizadas",
+            "autorizado": "autorizadas",
+            "cancelada": "canceladas",
+            "cancelado": "canceladas",
+            "resumo": "resumos",
+            "resumida": "resumos",
+        }
+        nfe_pdf = {
+            "autorizada": "danfe",
+            "autorizado": "danfe",
+            "cancelada": "canceladas",
+            "cancelado": "canceladas",
+        }
+        if document_family == "NFE" and file_format == "XML":
+            return nfe_xml.get(status, "autorizadas")
+        if document_family == "NFE" and file_format == "PDF":
+            return nfe_pdf.get(status, "danfe")
+        return None
+
+    def _is_inside_allowed_support_folder(self, path: Path) -> bool:
+        support_roots = {
+            self.logs_dir.resolve(),
+            self.exports_dir.resolve(),
+            self.network_quarantine_dir.resolve(),
+            self.runtime_dir.resolve(),
+            self.cache_dir.resolve(),
+            self.quarantine_dir.resolve(),
+        }
+        resolved = path.resolve()
+        return any(root == resolved or root in resolved.parents for root in support_roots)
+
+    @staticmethod
+    def _is_writable(path: Path) -> bool:
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+            probe = path / ".write_test"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink()
+            return True
+        except OSError:
+            return False
 
 
 storage_manager = StorageService()

@@ -42,6 +42,7 @@ env/
 
 # Dados locais
 data/xmls/
+data/nfse_runtime/
 data/*.db
 data/*.db-shm
 data/*.db-wal
@@ -56,5 +57,6 @@ certs/
 
 # Temporários
 .pytest_cache/
+.pytest_tmp/
 .coverage
 htmlcov/

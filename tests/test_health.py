@@ -36,6 +36,9 @@ def test_health_check(client):
     assert data["sefaz_tp_amb"] == "2"
     assert data["sefaz_endpoint"]
     assert data["storage_path"] == str(settings.get_storage_base_path())
+    assert data["storage"]["required_folders_exist"] is True
+    assert data["storage"]["writable"] is True
+    assert data["storage_audit"]["clean"] is True
     assert data["logging"]["log_file"] == str(Path(settings.log_file))
     assert data["logging"]["log_writable"] is True
     assert data["safety"]["max_files_per_operation"] == 50
@@ -46,12 +49,17 @@ def test_startup_writes_log_file(client):
     assert response.status_code == 200
 
     log_file = Path(settings.log_file)
+    startup_log = settings.get_storage_logs_dir() / "startup.log"
     assert log_file.exists()
+    assert startup_log.exists()
     content = log_file.read_text(encoding="utf-8")
+    startup_content = startup_log.read_text(encoding="utf-8")
     assert "Inicializando bootstrap da aplicacao" in content
     assert "Ambiente ativo=HOMOLOGACAO endpoint=" in content
     assert "cert_status=" in content
     assert "Servidor preparado em http://127.0.0.1:8001 [MOCK]" in content
+    assert "[STARTUP] Verifying NFSE storage structure..." in startup_content
+    assert "[STARTUP] Storage structure ready." in startup_content
 
 
 def test_root_page_renders_nfse_filters(client):

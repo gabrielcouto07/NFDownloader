@@ -19,6 +19,15 @@ cd nfe_downloader
 .\start.bat
 ```
 
+Antes de testar o fluxo real pela primeira vez, voce pode recriar a estrutura da pasta NFSE no mesmo caminho configurado pelo app:
+
+```powershell
+cd nfe_downloader
+python .\reset_nfse_structure.py --execute
+```
+
+Se voce precisar da especificacao swagger oficial da NFS-e no futuro, baixe a partir de `https://adn.nfse.gov.br/swagger/v1/swagger.json`. O arquivo vazio `nfse_contribuintes_swagger.json` nao faz mais parte do repositorio.
+
 ## Como iniciar o sistema
 
 1. abra um terminal na pasta `nfe_downloader`

@@ -7,6 +7,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta, timezone
 import getpass
 import logging
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 import socket
 from typing import Any
@@ -30,7 +31,12 @@ def _resolve_log_file(active_settings=settings) -> Path:
     configured = (active_settings.log_file or "").strip()
     if configured:
         return active_settings.resolve_path(configured)
-    return active_settings.get_storage_base_path() / "LOGS" / "nfedownloader.log"
+    return active_settings.get_storage_logs_dir() / "nfedownloader.log"
+
+
+def get_startup_log_path(active_settings=settings) -> Path:
+    """Return the startup log path inside the shared logs directory."""
+    return active_settings.get_storage_logs_dir() / "startup.log"
 
 
 def setup_logging(active_settings=settings) -> logging.Logger:
@@ -62,7 +68,12 @@ def setup_logging(active_settings=settings) -> logging.Logger:
     try:
         log_file_path.parent.mkdir(parents=True, exist_ok=True)
         log_file_path.touch(exist_ok=True)
-        file_handler = logging.FileHandler(log_file_path, encoding="utf-8")
+        file_handler = RotatingFileHandler(
+            log_file_path,
+            maxBytes=2 * 1024 * 1024,
+            backupCount=5,
+            encoding="utf-8",
+        )
         file_handler.setLevel(level)
         file_handler.setFormatter(formatter)
         app_logger.addHandler(file_handler)
@@ -88,6 +99,15 @@ def setup_logging(active_settings=settings) -> logging.Logger:
 def get_logging_status() -> dict[str, Any]:
     """Return the current logging destination status."""
     return dict(LOGGING_STATE)
+
+
+def write_startup_log(message: str, active_settings=settings) -> None:
+    """Append a startup line to the dedicated startup log file."""
+    startup_log = get_startup_log_path(active_settings)
+    startup_log.parent.mkdir(parents=True, exist_ok=True)
+    line = f"[{datetime.now().isoformat(timespec='seconds')}] {message}\n"
+    with startup_log.open("a", encoding="utf-8") as handle:
+        handle.write(line)
 
 
 logger = setup_logging(settings)

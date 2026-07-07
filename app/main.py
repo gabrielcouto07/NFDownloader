@@ -19,8 +19,9 @@ from app.clients.nfse_client import NfseClient
 from app.config import settings
 from app.database import init_db
 from app.routers import documents, storage, sync, ui
+from app.services.storage_service import storage_manager
 from app.services.sync_worker import sync_worker
-from app.utils import get_logging_status, setup_logging
+from app.utils import get_logging_status, setup_logging, write_startup_log
 
 
 logger = setup_logging(settings)
@@ -35,52 +36,112 @@ def _static_directory() -> Path:
 async def lifespan(_: FastAPI):
     """Inicializa recursos essenciais no startup e faz logs de encerramento."""
     setup_logging(settings)
-    logger.info("Inicializando bootstrap da aplicacao")
+    logger.info("[STARTUP] Inicializando bootstrap da aplicacao")
+    write_startup_log("[STARTUP] Inicializando bootstrap da aplicacao", settings)
+    logger.info("[STARTUP] Using storage root: %s", settings.get_storage_base_path())
+    write_startup_log(f"[STARTUP] Using storage root: {settings.get_storage_base_path()}", settings)
+    logger.info("[STARTUP] Verifying NFSE storage structure...")
+    write_startup_log("[STARTUP] Verifying NFSE storage structure...", settings)
+
+    storage_report = storage_manager.ensure_nfse_clean_structure()
+    for path in storage_report["created"]:
+        logger.info("[STARTUP] Created folder: %s", path)
+        write_startup_log(f"[STARTUP] Created folder: {path}", settings)
+    for path in storage_report["verified"]:
+        logger.info("[STARTUP] Verified folder: %s", path)
+        write_startup_log(f"[STARTUP] Verified folder: {path}", settings)
+    if storage_report["missing_after_check"]:
+        missing = ", ".join(storage_report["missing_after_check"])
+        logger.error("[STARTUP] Storage bootstrap failed. Missing: %s", missing)
+        write_startup_log(f"[STARTUP] Storage bootstrap failed. Missing: {missing}", settings)
+        raise RuntimeError(f"NFSE storage structure is not ready: {missing}")
+    logger.info("[STARTUP] Storage structure ready.")
+    write_startup_log("[STARTUP] Storage structure ready.", settings)
+
+    storage_audit = storage_manager.audit_nfse_structure()
+    logger.info(
+        "[STARTUP] Storage audit clean=%s unexpected=%s misplaced=%s",
+        storage_audit["clean"],
+        len(storage_audit["unexpected_folders"]),
+        len(storage_audit["misplaced_files"]),
+    )
+    write_startup_log(
+        "[STARTUP] Storage audit clean="
+        f"{storage_audit['clean']} unexpected={len(storage_audit['unexpected_folders'])} "
+        f"misplaced={len(storage_audit['misplaced_files'])}",
+        settings,
+    )
+
     init_db()
-    logger.info("Banco de dados inicializado")
+    logger.info("[STARTUP] Banco de dados inicializado")
+    write_startup_log("[STARTUP] Banco de dados inicializado", settings)
 
     config_errors = settings.validate_required_fields()
     if config_errors:
-        logger.warning("Aplicacao iniciada com pendencias de configuracao:")
+        logger.warning("[STARTUP] Aplicacao iniciada com pendencias de configuracao:")
         for field, message in config_errors.items():
-            logger.warning(" - %s: %s", field, message)
+            logger.warning("[STARTUP] - %s: %s", field, message)
+            write_startup_log(f"[STARTUP] - {field}: {message}", settings)
         if not settings.use_mock_sefaz:
-            logger.warning("Modo real pode falhar ate as pendencias acima serem corrigidas.")
+            logger.warning("[STARTUP] Modo real pode falhar ate as pendencias acima serem corrigidas.")
     else:
-        logger.info("Configuracao validada para subida local")
+        logger.info("[STARTUP] Configuracao validada para subida local")
+        write_startup_log("[STARTUP] Configuracao validada para subida local", settings)
 
     if settings.sefaz_env == "producao":
-        logger.warning("[ATENCAO] Sistema iniciado em ambiente de PRODUCAO.")
+        logger.warning("[STARTUP] [ATENCAO] Sistema iniciado em ambiente de PRODUCAO.")
+        write_startup_log("[STARTUP] [ATENCAO] Sistema iniciado em ambiente de PRODUCAO.", settings)
 
     startup_client = NfseClient()
     logger.info(
-        "Iniciando em modo %s, CNPJ %s, endpoint_nfs_e=%s",
+        "[STARTUP] Iniciando em modo %s, CNPJ %s, endpoint_nfs_e=%s",
         settings.sefaz_env.upper(),
         settings.company_cnpj or "nao informado",
         startup_client.api_base_url,
     )
+    write_startup_log(
+        "[STARTUP] Iniciando em modo "
+        f"{settings.sefaz_env.upper()}, CNPJ {settings.company_cnpj or 'nao informado'}, "
+        f"endpoint_nfs_e={startup_client.api_base_url}",
+        settings,
+    )
 
     cert_status = CertificateHandler(settings).health_payload()
     logger.info(
-        "Ambiente ativo=%s endpoint=%s tpAmb=%s cert_cnpj=%s",
+        "[STARTUP] Ambiente ativo=%s endpoint=%s tpAmb=%s cert_cnpj=%s",
         settings.sefaz_env.upper(),
         startup_client.api_base_url,
         settings.get_sefaz_tp_amb(),
         cert_status.get("cert_subject_cnpj") or "nao identificado",
     )
+    write_startup_log(
+        "[STARTUP] Ambiente ativo="
+        f"{settings.sefaz_env.upper()} endpoint={startup_client.api_base_url} "
+        f"tpAmb={settings.get_sefaz_tp_amb()} cert_cnpj={cert_status.get('cert_subject_cnpj') or 'nao identificado'}",
+        settings,
+    )
     logger.info(
-        "cert_status=%s cert_expires=%s",
+        "[STARTUP] cert_status=%s cert_expires=%s",
         cert_status.get("cert_status"),
         cert_status.get("cert_expires"),
     )
+    write_startup_log(
+        f"[STARTUP] cert_status={cert_status.get('cert_status')} cert_expires={cert_status.get('cert_expires')}",
+        settings,
+    )
 
     logger.info(
-        "Servidor preparado em http://%s:%s [%s]",
+        "[STARTUP] Servidor preparado em http://%s:%s [%s]",
         settings.app_host,
         settings.app_port,
         settings.mode_label(),
     )
-    logger.info("Log em arquivo: %s", get_logging_status().get("log_file"))
+    write_startup_log(
+        f"[STARTUP] Servidor preparado em http://{settings.app_host}:{settings.app_port} [{settings.mode_label()}]",
+        settings,
+    )
+    logger.info("[STARTUP] Log em arquivo: %s", get_logging_status().get("log_file"))
+    write_startup_log(f"[STARTUP] Log em arquivo: {get_logging_status().get('log_file')}", settings)
 
     yield
 
@@ -115,6 +176,7 @@ def create_app() -> FastAPI:
         """Endpoint simples para smoke check local."""
         cert_status = CertificateHandler(settings).health_payload()
         nfse_client = NfseClient()
+        storage_audit = storage_manager.audit_nfse_structure()
         return {
             "status": "ok",
             "app": settings.app_name,
@@ -126,6 +188,12 @@ def create_app() -> FastAPI:
             "sefaz_endpoint": nfse_client.api_base_url,
             "sefaz_tp_amb": settings.get_sefaz_tp_amb(),
             "storage_path": str(settings.get_storage_base_path()),
+            "storage": storage_manager.get_storage_info(),
+            "storage_audit": {
+                "clean": storage_audit["clean"],
+                "unexpected_folders": len(storage_audit["unexpected_folders"]),
+                "misplaced_files": len(storage_audit["misplaced_files"]),
+            },
             "logging": get_logging_status(),
             "safety": {
                 "max_files_per_operation": settings.max_files_per_operation,

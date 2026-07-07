@@ -64,6 +64,13 @@ def isolated_runtime():
     settings.ensure_directories()
 
     storage_manager.base_dir = settings.get_storage_base_path()
+    storage_manager.root_path = settings.get_nfse_root_path()
+    storage_manager.logs_dir = settings.get_storage_logs_dir()
+    storage_manager.exports_dir = settings.get_storage_exports_dir()
+    storage_manager.network_quarantine_dir = settings.get_storage_quarantine_dir()
+    storage_manager.runtime_dir = settings.get_nfse_runtime_dir()
+    storage_manager.cache_dir = settings.get_nfse_cache_dir()
+    storage_manager.quarantine_dir = settings.get_nfse_quarantine_dir()
     storage_manager.ensure_base_structure()
     setup_logging(settings)
     TEST_LOG_FILE.write_text("", encoding="utf-8")

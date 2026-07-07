@@ -195,7 +195,7 @@ async def export_documents_zip(
 
     archive.seek(0)
     filename = f"documentos_{db_now():%Y%m%d_%H%M%S}.zip"
-    export_dir = settings.get_nfse_root_path() / ".exports"
+    export_dir = settings.get_storage_exports_dir()
     export_dir.mkdir(parents=True, exist_ok=True)
     export_path = export_dir / filename
     export_path.write_bytes(archive.getvalue())

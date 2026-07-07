@@ -74,7 +74,7 @@ class Settings(BaseSettings):
     nfse_collision_policy: str = "skip"
 
     log_level: str = "INFO"
-    log_file: str = r"J:\TI\teste\FiscalDownloader\LOGS\nfedownloader.log"
+    log_file: str = r"J:\TI\teste\FiscalDownloader\logs\nfedownloader.log"
     timezone: str = "America/Sao_Paulo"
     max_files_per_operation: int = 50
     sefaz_warning_threshold: int = 15
@@ -183,14 +183,14 @@ class Settings(BaseSettings):
         self.resolve_path(self.sqlite_db_path).parent.mkdir(parents=True, exist_ok=True)
 
         storage_dir = self._ensure_storage_directory()
-        (storage_dir / "LOGS").mkdir(parents=True, exist_ok=True)
-        (storage_dir / "CONFIG").mkdir(parents=True, exist_ok=True)
+        self.get_storage_logs_dir().mkdir(parents=True, exist_ok=True)
+        self.get_storage_exports_dir().mkdir(parents=True, exist_ok=True)
+        self.get_storage_quarantine_dir().mkdir(parents=True, exist_ok=True)
         self.get_nfse_root_path().mkdir(parents=True, exist_ok=True)
         self.get_nfse_runtime_dir().mkdir(parents=True, exist_ok=True)
         self.get_nfse_state_dir().mkdir(parents=True, exist_ok=True)
         self.get_nfse_lock_dir().mkdir(parents=True, exist_ok=True)
         self.get_nfse_cache_dir().mkdir(parents=True, exist_ok=True)
-        self.get_nfse_quarantine_dir().mkdir(parents=True, exist_ok=True)
 
         log_file_path = self._resolve_log_file_path(storage_dir)
         log_file_path.parent.mkdir(parents=True, exist_ok=True)
@@ -208,9 +208,21 @@ class Settings(BaseSettings):
         """Return the dedicated NFS-e root used by the operational downloader."""
         return self.get_storage_base_path() / "NFSE"
 
+    def get_storage_logs_dir(self) -> Path:
+        """Return the shared human-readable logs folder."""
+        return self.get_storage_base_path() / "logs"
+
+    def get_storage_exports_dir(self) -> Path:
+        """Return the shared export folder used by the NFSE downloader."""
+        return self.get_storage_base_path() / ".exports"
+
+    def get_storage_quarantine_dir(self) -> Path:
+        """Return the shared quarantine folder used by the NFSE downloader."""
+        return self.get_storage_base_path() / ".quarantine"
+
     def get_nfse_runtime_dir(self) -> Path:
-        """Return the shared technical runtime area kept outside the final NFSE tree."""
-        return self.get_storage_base_path() / "CONFIG" / "NFSE_RUNTIME"
+        """Return the local technical runtime area kept outside the shared NFSE tree."""
+        return (PROJECT_ROOT / "data" / "nfse_runtime").resolve()
 
     def get_nfse_state_dir(self) -> Path:
         """Return the shared state folder outside the final NFSE tree."""
@@ -229,7 +241,7 @@ class Settings(BaseSettings):
         return self.get_nfse_runtime_dir() / "cache"
 
     def get_nfse_quarantine_dir(self) -> Path:
-        """Return the shared quarantine folder outside the final NFSE tree."""
+        """Return the local technical quarantine folder for invalid temp artifacts."""
         return self.get_nfse_runtime_dir() / "quarantine"
 
     def get_log_file_path(self) -> Path:
@@ -259,7 +271,7 @@ class Settings(BaseSettings):
                 except OSError:
                     pass
 
-        return storage_dir / "LOGS" / "nfedownloader.log"
+        return storage_dir / "logs" / "nfedownloader.log"
 
 
 settings = Settings()
