@@ -1,0 +1,226 @@
+TUTORIAL PRO CODIGO
+===================
+
+1. Visao geral
+- O projeto esta focado em NFS-e.
+- O fluxo principal e baixar NFS-e recebidas.
+- Emitidas continuam disponiveis como opcao secundaria.
+- O usuario escolhe periodo, tipo, XML/PDF e inicia o worker em segundo plano.
+- A grade nao consulta a API; ela lista arquivos ja salvos no caminho de rede.
+- O limite da tela continua em 30 dias por operacao.
+
+2. Onde fica o fluxo principal
+- app/services/nfse_service.py -> regra principal do download
+- app/services/sync_worker.py -> worker operacional em segundo plano
+- app/clients/nfse_client.py -> integracao mock e integracao oficial real
+- app/routers/sync.py -> rotas /sync/start, /sync/status, /sync/stop, /sync/reset-confirmed e compatibilidade /sync/manual
+- app/routers/ui.py -> monta a home e a grade
+
+3. Como funciona a integracao real
+- O app usa a API oficial nacional do contribuinte com certificado A1.
+- O endpoint oficial e escolhido automaticamente pelo SEFAZ_ENV.
+- Nao depende de portal manual.
+- Nao automatizar CAPTCHA do portal.
+- Nao existe consulta oficial direta por periodo nesse client.
+- A consulta oficial vem em lotes incrementais por NSU.
+- O app interpreta os XMLs recebidos e depois aplica:
+  - periodo
+  - recebidas/emitidas
+  - termo de busca
+
+4. Onde configurar autenticacao
+- .env
+- app/config.py
+- app/clients/nfse_client.py
+
+Campos principais:
+- USE_MOCK_SEFAZ
+- SEFAZ_ENV
+- COMPANY_CNPJ
+- CERT_FILE
+- CERT_PASSWORD
+- NFSE_API_BASE_URL
+- NFSE_API_TOKEN
+- NFSE_API_TIMEOUT_SECONDS
+- NFSE_REAL_MAX_BATCHES
+- NFSE_REAL_MAX_BATCHES_PER_CYCLE
+- NFSE_REAL_MAX_DOCS_PER_RUN
+- NFSE_MAX_EMPTY_FILTER_BATCHES
+- NFSE_REAL_BATCH_PAUSE_MS
+- NFSE_REAL_START_NSU
+- NFSE_LOCK_TIMEOUT_MINUTES
+- NFSE_BACKGROUND_SYNC_ENABLED
+- NFSE_SYNC_INTERVAL_SECONDS
+- NFSE_STOP_WHEN_REACH_TARGET_PERIOD
+- NFSE_SAVE_ALL_RECEIVED_DFES
+- NFSE_GENERATE_PDF_FALLBACK
+- NFSE_RATE_LIMIT_DEFAULT_SECONDS
+- NFSE_VALIDATION_MODE
+
+Observacao importante:
+- NFSE_API_BASE_URL e opcional.
+- Se ficar vazio, o app usa automaticamente:
+  - producao -> https://adn.nfse.gov.br/contribuintes
+  - homologacao -> https://adn.producaorestrita.nfse.gov.br/contribuintes
+- NFSE_REAL_START_NSU vazio significa: continuar do next_nsu salvo no arquivo de state.
+- Use NFSE_REAL_START_NSU so como override explicito para teste.
+- Se NFSE_REAL_START_NSU estiver preenchido, trate como override manual perigoso.
+
+5. Onde trocar filtros da tela
+- templates/index.html -> formulario principal
+- templates/documents.html -> filtros da grade
+- app/schemas.py -> contrato dos campos enviados
+
+Campos principais:mm
+- data_inicial
+- data_final
+- tipo
+- baixar_xml
+- baixar_pdf
+- termo_busca
+
+6. Onde trocar o destino da rede
+- .env -> XML_STORAGE_DIR
+- app/config.py -> leitura da configuracao
+- app/storage.py -> organizacao das pastas
+
+7. Como o storage ficou organizado
+- NFSE/RECEBIDAS/XML/AAAA/MM
+- NFSE/RECEBIDAS/PDF/AAAA/MM
+- NFSE/EMITIDAS/XML/AAAA/MM
+- NFSE/EMITIDAS/PDF/AAAA/MM
+
+Regras:
+- o app cria as pastas automaticamente
+- o usuario nao escolhe pasta manualmente
+- se o arquivo ja existir e ainda estiver indexado, o app pula o salvamento
+- colisao de nome gera sufixo e aviso no log
+
+8. Padrao dos nomes dos arquivos
+- XML:
+  NFSE_<RECEBIDA|EMITIDA>_<AAAA-MM-DD>_<CNPJ_PRINCIPAL>_<NUMERO>_<IDENTIFICADOR>.xml
+- PDF:
+  NFSE_<RECEBIDA|EMITIDA>_<AAAA-MM-DD>_<CNPJ_PRINCIPAL>_<NUMERO>_<IDENTIFICADOR>.pdf
+
+Normalizacao:
+- sem acento
+- sem espaco
+- sem caracteres invalidos do Windows
+
+9. Como funciona recebidas vs emitidas
+- Recebidas = tipo padrao da home
+- Emitidas = opcao secundaria
+- Na requisicao o campo vai como "recebidas" ou "emitidas"
+- No banco os arquivos ficam como status "recebida" ou "emitida"
+- No modo real a classificacao e feita pelo XML oficial:
+  - empresa no tomador = recebida
+  - empresa no intermediario = recebida
+  - empresa no prestador = emitida
+  - empresa ausente desses papeis = indefinido, salvo so em cache/revisao
+
+10. XML e PDF
+- O XML real vem da distribuicao oficial quando presente.
+- O PDF oficial ainda pode nao estar disponivel no servico nacional consultado.
+- Nesses casos o app gera um PDF local simples a partir do XML salvo.
+
+11. Regras mais importantes
+- O periodo usa DD/MM/AAAA
+- A data inicial nao pode ser maior que a final
+- O periodo nao pode passar de 30 dias
+- O usuario precisa marcar XML ou PDF
+- Se marcar os dois, o app tenta salvar os dois
+- No modo real, o primeiro uso pode precisar de mais de um lote NSU para chegar no periodo pedido
+- Depois de cada lote HTTP 200 o app salva last_nsu e next_nsu imediatamente
+- O periodo pedido orienta o progresso e o destaque; com NFSE_SAVE_ALL_RECEIVED_DFES=true, XMLs reais fora do periodo tambem podem ser salvos/cacheados
+- Se a API responder 429, o app grava cooldown em arquivo e nao tenta de novo ate o horario liberado
+- Se ja existir lock em J:\TI\teste\FiscalDownloader\NFSE\.locks\nfse_download.lock, outro usuario nao pode iniciar nova consulta
+
+12. State compartilhado e cooldown
+- Estado incremental:
+  - J:\TI\teste\FiscalDownloader\NFSE\.state\last_nsu_<cnpj>_<tipo>_<ambiente>.json
+- Rate limit:
+  - J:\TI\teste\FiscalDownloader\NFSE\.state\rate_limit_<cnpj>_<ambiente>.json
+- Lock compartilhado:
+  - J:\TI\teste\FiscalDownloader\NFSE\.locks\nfse_download.lock
+
+Valores conservadores atuais para teste real:
+- NFSE_REAL_MAX_BATCHES=1
+- NFSE_REAL_MAX_BATCHES_PER_CYCLE=1
+- NFSE_REAL_MAX_DOCS_PER_RUN=50
+- NFSE_MAX_EMPTY_FILTER_BATCHES=999
+- NFSE_REAL_BATCH_PAUSE_MS=0
+- NFSE_STOP_AFTER_FIRST_MATCH=false
+- NFSE_BACKGROUND_SYNC_ENABLED=true
+- NFSE_SYNC_INTERVAL_SECONDS=75
+- NFSE_STOP_WHEN_REACH_TARGET_PERIOD=true
+- NFSE_SAVE_ALL_RECEIVED_DFES=true
+- NFSE_RATE_LIMIT_DEFAULT_SECONDS=900
+- NFSE_GENERATE_PDF_FALLBACK=true
+
+13. Mensagens operacionais esperadas
+- Periodo invalido
+- O periodo informado nao pode ser superior a 30 dias
+- Falha de autenticacao no servico NFS-e
+- Nao foi possivel consultar o servico NFS-e
+- Nenhuma NFS-e do periodo foi baixada ainda porque a sincronizacao da API ainda esta em documentos antigos
+- Ultimo lote lido, periodo solicitado e proximo NSU devem aparecer no painel
+- Arquivo salvo na pasta: <caminho>
+- Download concluido. Arquivos salvos na rede.
+- Parte dos arquivos foi salva, mas houve falha no download de alguns documentos
+
+14. Fluxo tecnico resumido
+- Usuario preenche a home
+- Frontend envia para /sync/start
+- Worker roda ciclos seguros em app/services/sync_worker.py
+- UI consulta /sync/status a cada 5 segundos
+- NfseService valida e organiza cada ciclo
+- NfseClient consulta mock ou a API oficial por NSU
+- app/storage.py salva XML/PDF
+- SQLite indexa os arquivos
+- A grade mostra os documentos salvos
+
+15. Como testar
+- Mock:
+  - USE_MOCK_SEFAZ=true
+  - Tipo = Recebidas
+  - periodo de ate 30 dias
+  - baixar XML e PDF
+- Real:
+  - USE_MOCK_SEFAZ=false
+  - revisar CNPJ e certificado
+  - deixar NFSE_REAL_MAX_BATCHES_PER_CYCLE=1
+  - comecar por Recebidas + XML
+  - clicar uma vez em Iniciar sincronizacao
+  - confirmar em /sync/status que comecou no next_nsu salvo
+  - acompanhar o ultimo lote avancando ate alcancar o periodo
+  - se houver bloqueio, respeitar o horario mostrado na tela
+  - conferir next_nsu salvo antes de testar de novo
+
+16. Uso centralizado em rede
+- Rodar o app em uma unica maquina central.
+- Os usuarios acessam pelo navegador usando o IP dessa maquina.
+- Nao rodar o motor da API oficial em 3 PCs.
+- A pasta J:\TI\teste\FiscalDownloader continua sendo compartilhada.
+- O lock impede concorrencia, mas a operacao correta e uma instancia central.
+- O portal com CAPTCHA serve apenas como conferencia visual; nao criar robo para burlar CAPTCHA.
+
+17. Como iniciar o sistema
+- abrir terminal na pasta do projeto
+- executar start.bat
+- acessar http://127.0.0.1:8001/
+- confirmar se o ambiente esta em REAL/PRODUCAO ou no modo esperado
+- verificar o certificado mostrado na tela
+- iniciar o teste pela home
+
+Se aparecer ModuleNotFoundError:
+- rodar: venv\Scripts\python.exe -m pip install -r requirements.txt
+
+18. Arquivos mais importantes para ler primeiro
+- app/main.py
+- app/routers/ui.py
+- app/routers/sync.py
+- app/services/sync_worker.py
+- app/services/nfse_service.py
+- app/clients/nfse_client.py
+- app/storage.py
+- templates/index.html

@@ -1,0 +1,799 @@
+{% extends "base.html" %}
+
+{% block title %}Painel NFS-e | {{ app_name }}{% endblock %}
+{% block nav_home %}is-active{% endblock %}
+{% block header_subtitle %}Painel principal para consultar NFS-e recebidas, baixar XML/PDF e salvar tudo diretamente no caminho de rede configurado.{% endblock %}
+
+{% block content %}
+<section class="summary-grid">
+    <article class="metric-card">
+        <span class="metric-label">Ambiente NFS-e</span>
+        <strong class="metric-value">{{ sefaz_env_label }}</strong>
+        <small class="metric-foot">{{ integration_label }}</small>
+    </article>
+    <article class="metric-card">
+        <span class="metric-label">Ultimo processamento</span>
+        <strong class="metric-value">{{ last_sync_status }}</strong>
+        <small class="metric-foot">Ultima execucao em {{ last_sync_timestamp }}</small>
+    </article>
+    <article class="metric-card">
+        <span class="metric-label">NFS-e salvas</span>
+        <strong class="metric-value">{{ total_docs }}</strong>
+        <small class="metric-foot">XML: {{ total_xml }} | PDF: {{ total_pdf }}</small>
+    </article>
+    <article class="metric-card">
+        <span class="metric-label">Pendencias</span>
+        <strong class="metric-value">{{ total_errors }}</strong>
+        <small class="metric-foot">Falhas registradas no historico</small>
+    </article>
+</section>
+
+<section class="panel">
+    <div class="panel-head">
+        <div>
+            <h2>Download rapido de NFS-e</h2>
+            <p>Fluxo principal: NFS-e recebidas pelo CNPJ do certificado. Emitidas continuam disponiveis como opcao secundaria.</p>
+        </div>
+        <div class="toolbar-actions">
+            <button
+                id="syncButton"
+                type="button"
+                class="btn btn-primary"
+                onclick="triggerSync()"
+                {% if nfse_download_disabled %}disabled{% endif %}
+            >Consultar e baixar</button>
+            <button type="button" class="btn btn-ghost" onclick="openGrid()">Abrir grade</button>
+        </div>
+    </div>
+
+    <div
+        id="rateLimitBanner"
+        class="notice-banner notice-warning"
+        {% if not nfse_rate_limit_active and not nfse_query_in_progress %}hidden{% endif %}
+    >
+        <span id="rateLimitBannerText">{{ nfse_rate_limit_message or "O servico oficial da NFS-e esta com limite temporario de consultas." }}</span>
+        <strong id="rateLimitCountdown"></strong>
+    </div>
+
+    <div class="notice-banner notice-info">
+        A primeira opcao da tela e <strong>Recebidas</strong>. Escolha o periodo, marque XML e/ou PDF e o app salva automaticamente no destino configurado.
+    </div>
+
+    <div class="notice-banner notice-warning">
+        O periodo informado nao pode ser superior a 30 dias.
+    </div>
+
+    <div class="notice-banner notice-info">
+        Integracao oficial documentada em <a href="{{ integration_docs_url }}" target="_blank" rel="noreferrer">{{ integration_docs_url }}</a>.
+    </div>
+
+    <div class="notice-banner notice-info">
+        No modo real, a API oficial de contribuinte trabalha por NSU com certificado digital.
+        O app estima o ponto de partida pelo periodo informado e salva apenas os documentos que passam no filtro.
+    </div>
+
+    <div class="notice-banner notice-info">
+        A rede permanece vazia ate voce executar um download. Os arquivos aparecem somente quando a consulta do periodo salva XML e PDF na rede.
+    </div>
+
+    <div class="notice-banner notice-info">
+        Selecione o periodo e clique em <strong>Consultar e baixar</strong>.
+        Cada execucao e independente: o sistema busca apenas as NFS-e daquele periodo e salva na rede.
+    </div>
+
+    <div class="notice-banner notice-info">
+        O resultado principal desta acao vem do download real na API da NFS-e. A listagem local so reflete os arquivos que ja foram salvos na rede.
+    </div>
+
+    <div class="guardrail-grid">
+        <div class="guardrail-box">
+            <span class="strip-label">Status</span>
+            <strong id="workerStatus">{{ "em execucao" if nfse_query_in_progress else "pronto" }}</strong>
+            <small id="workerMessage">{{ nfse_lock_message or "Aguardando uma consulta sob demanda." }}</small>
+        </div>
+        <div class="guardrail-box">
+            <span class="strip-label">CNPJ</span>
+            <strong id="workerCnpj">{{ worker_status.cnpj or cert_subject_cnpj or "---" }}</strong>
+            <small>Certificado configurado</small>
+        </div>
+        <div class="guardrail-box">
+            <span class="strip-label">Tipo</span>
+            <strong id="workerType">{{ worker_status.query_type or "recebidas" }}</strong>
+            <small>Filtro principal da consulta</small>
+        </div>
+        <div class="guardrail-box">
+            <span class="strip-label">XMLs salvos</span>
+            <strong id="workerXml">{{ worker_status.total_xml or total_xml }}</strong>
+            <small>Arquivos indexados</small>
+        </div>
+        <div class="guardrail-box">
+            <span class="strip-label">PDFs salvos</span>
+            <strong id="workerPdf">{{ worker_status.total_pdf or total_pdf }}</strong>
+            <small>Oficiais ou fallback</small>
+        </div>
+    </div>
+
+    <form id="syncForm" class="sync-form-grid">
+        <label class="field">
+            <span>Data inicial</span>
+            <input type="text" id="dataInicial" name="data_inicial" placeholder="DD/MM/AAAA" inputmode="numeric" maxlength="10" autocomplete="off">
+        </label>
+
+        <label class="field">
+            <span>Data final</span>
+            <input type="text" id="dataFinal" name="data_final" placeholder="DD/MM/AAAA" inputmode="numeric" maxlength="10" autocomplete="off">
+        </label>
+
+        <label class="field">
+            <span>Tipo</span>
+            <select id="tipoConsulta" name="tipo">
+                {% for option in query_type_options %}
+                <option value="{{ option.value }}" {% if option.value == "recebidas" %}selected{% endif %}>{{ option.label }}</option>
+                {% endfor %}
+            </select>
+        </label>
+
+        <label class="field field-wide">
+            <span>Pesquisa opcional</span>
+            <input type="text" id="termoBusca" name="termo_busca" placeholder="Nome, CNPJ ou CPF do emitente ou tomador">
+            <small class="field-help">Use esse campo apenas se quiser reduzir a lista por uma pessoa ou empresa especifica.</small>
+        </label>
+
+        <div class="field field-wide">
+            <span>Destino da rede</span>
+            <div class="fixed-destination">{{ storage_path }}</div>
+        </div>
+
+        <div class="toggle-group">
+            <label class="check-field">
+                <input type="checkbox" id="baixarXml" checked>
+                <span>Baixar XML</span>
+            </label>
+            <label class="check-field">
+                <input type="checkbox" id="baixarPdf" checked>
+                <span>Baixar PDF</span>
+            </label>
+        </div>
+
+        <div id="formAlert" class="notice-banner notice-info">
+            Preencha o periodo, confirme o tipo e clique em Consultar e baixar.
+        </div>
+
+        <div id="savePathsSummary" class="notice-banner notice-info" hidden></div>
+
+        <div id="progressSummary" class="notice-banner notice-info">
+            {{ nfse_progress_message or "Selecione o periodo e clique em Consultar e baixar. O app baixa apenas as NFS-e filtradas." }}
+        </div>
+
+        <div id="progressBarShell" class="progress-shell" hidden>
+            <div id="progressBar" class="progress-bar"></div>
+            <div id="progressBarText" class="progress-text">Preparando consulta em lote...</div>
+        </div>
+    </form>
+
+    <div class="guardrail-grid">
+        <div class="guardrail-box">
+            <span class="strip-label">Notas encontradas</span>
+            <strong id="resultFound">0</strong>
+            <small>Notas que passaram pelos filtros</small>
+        </div>
+        <div class="guardrail-box">
+            <span class="strip-label">XML salvos</span>
+            <strong id="resultXml">0</strong>
+            <small>Arquivos XML gravados na rede</small>
+        </div>
+        <div class="guardrail-box">
+            <span class="strip-label">PDF salvos</span>
+            <strong id="resultPdf">0</strong>
+            <small>Arquivos PDF gravados na rede</small>
+        </div>
+        <div class="guardrail-box">
+            <span class="strip-label">Falhas</span>
+            <strong id="resultFailed">0</strong>
+            <small>Downloads ou salvamentos com erro</small>
+        </div>
+        <div class="guardrail-box">
+            <span class="strip-label">Ignoradas</span>
+            <strong id="resultSkipped">0</strong>
+            <small>Arquivos que ja existiam</small>
+        </div>
+        <div class="guardrail-box">
+            <span class="strip-label">Lotes oficiais</span>
+            <strong id="resultBatches">0</strong>
+            <small>Lotes NSU processados nesta execucao</small>
+        </div>
+        <div class="guardrail-box">
+            <span class="strip-label">Fora do periodo</span>
+            <strong id="resultOutside">0</strong>
+            <small>Documentos lidos, mas ignorados pelo filtro</small>
+        </div>
+        <div class="guardrail-box">
+            <span class="strip-label">PDF fallback</span>
+            <strong id="resultFallback">0</strong>
+            <small>PDFs locais gerados a partir do XML oficial</small>
+        </div>
+    </div>
+
+    <div id="summaryDetails" class="sync-message sync-idle">O resumo detalhado da consulta aparecera aqui ao final da execucao.</div>
+</section>
+
+<section class="split-panel">
+    <div class="panel-block">
+        <div class="panel-head compact">
+            <div>
+                <h2>Status operacional</h2>
+                <p>Resumo rapido do fluxo principal de NFS-e.</p>
+            </div>
+        </div>
+
+        <div class="info-strip compact-info-strip">
+            <div>
+                <span class="strip-label">Encontradas</span>
+                <strong>{{ last_sync_found }}</strong>
+            </div>
+            <div>
+                <span class="strip-label">Salvas</span>
+                <strong>{{ last_sync_saved }}</strong>
+            </div>
+            <div>
+                <span class="strip-label">Modo</span>
+                <strong>{{ runtime_mode_label }}</strong>
+            </div>
+            <div>
+                <span class="strip-label">CNPJ do certificado</span>
+                <strong>{{ cert_subject_cnpj or "Nao identificado" }}</strong>
+            </div>
+        </div>
+
+        <dl class="meta-grid">
+            <div>
+                <dt>Banco SQLite</dt>
+                <dd>{{ database_path }}</dd>
+            </div>
+            <div>
+                <dt>Storage raiz</dt>
+                <dd>{{ storage_path }}</dd>
+            </div>
+            <div>
+                <dt>Log em arquivo</dt>
+                <dd>{{ log_file_path }}</dd>
+            </div>
+            <div>
+                <dt>Startup</dt>
+                <dd>{% if log_writable %}Arquivo de log pronto{% else %}Somente console{% endif %}</dd>
+            </div>
+        </dl>
+    </div>
+
+    <div class="panel-block">
+        <div class="panel-head compact">
+            <div>
+                <h2>Retorno da consulta</h2>
+                <p>Mensagem amigavel do ultimo processamento.</p>
+            </div>
+        </div>
+        <div id="syncMessage" class="sync-message sync-idle">{{ last_message }}</div>
+    </div>
+</section>
+
+<section class="panel">
+    <div class="panel-head compact">
+        <div>
+            <h2>Ultimas NFS-e salvas</h2>
+            <p>Lista rapida do que ja foi salvo no destino de rede.</p>
+        </div>
+    </div>
+
+    <div class="table-shell">
+        <table class="documents-table">
+            <thead>
+                <tr>
+                    <th>Chave / NSU</th>
+                    <th>Tipo</th>
+                    <th>Formato</th>
+                    <th>Prestador</th>
+                    <th>Tomador</th>
+                    <th>Emissao</th>
+                    <th>Arquivo</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% if recent_documents %}
+                    {% for document in recent_documents %}
+                    <tr>
+                        <td>
+                            <code>{{ document.access_key or document.nsu }}</code>
+                            <div class="subcell">{{ document.document_type or "NFS-e" }}</div>
+                        </td>
+                        <td><span class="status-badge status-{{ document.status }}">{{ document.status }}</span></td>
+                        <td><span class="format-badge">{{ document.file_format }}</span></td>
+                        <td>{{ document.issuer_name or "---" }}<div class="subcell">{{ document.issuer_cnpj or "---" }}</div></td>
+                        <td>{{ document.recipient_name or "---" }}<div class="subcell">{{ document.recipient_cnpj or "---" }}</div></td>
+                        <td>{{ document.issue_date.strftime("%d/%m/%Y") if document.issue_date else "---" }}</td>
+                        <td>
+                            <a href="/documents/{{ document.id }}/download" class="action-link" data-file-path="{{ document.file_path }}" onclick="notifySavedPath(event)">Baixar</a>
+                            <div class="subcell">{{ document.file_name }}</div>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                {% else %}
+                    <tr>
+                        <td colspan="7" class="table-empty">Nenhuma NFS-e salva ainda. Use o formulario acima para iniciar o primeiro download.</td>
+                    </tr>
+                {% endif %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+    const syncForm = document.getElementById("syncForm");
+    const syncButton = document.getElementById("syncButton");
+    const formAlert = document.getElementById("formAlert");
+    const storagePath = {{ storage_path|tojson }};
+    const dateInputs = [document.getElementById("dataInicial"), document.getElementById("dataFinal")];
+    const resultFound = document.getElementById("resultFound");
+    const resultXml = document.getElementById("resultXml");
+    const resultPdf = document.getElementById("resultPdf");
+    const resultFailed = document.getElementById("resultFailed");
+    const resultSkipped = document.getElementById("resultSkipped");
+    const resultBatches = document.getElementById("resultBatches");
+    const resultOutside = document.getElementById("resultOutside");
+    const resultFallback = document.getElementById("resultFallback");
+    const summaryDetails = document.getElementById("summaryDetails");
+    const rateLimitBanner = document.getElementById("rateLimitBanner");
+    const rateLimitBannerText = document.getElementById("rateLimitBannerText");
+    const rateLimitCountdown = document.getElementById("rateLimitCountdown");
+    const savePathsSummary = document.getElementById("savePathsSummary");
+    const progressSummary = document.getElementById("progressSummary");
+    const progressBarShell = document.getElementById("progressBarShell");
+    const progressBar = document.getElementById("progressBar");
+    const progressBarText = document.getElementById("progressBarText");
+    const workerStatus = document.getElementById("workerStatus");
+    const workerMessage = document.getElementById("workerMessage");
+    const workerCnpj = document.getElementById("workerCnpj");
+    const workerType = document.getElementById("workerType");
+    const workerXml = document.getElementById("workerXml");
+    const workerPdf = document.getElementById("workerPdf");
+    const initialGuardMessage = {{ (nfse_rate_limit_message or nfse_lock_message or "")|tojson }};
+    const initialRateLimitUntil = {{ nfse_rate_limit_until.isoformat()|tojson if nfse_rate_limit_until else "null" }};
+    const initialProgressMessage = {{ (nfse_progress_message or "")|tojson }};
+    let rateLimitBlockedUntil = initialRateLimitUntil ? new Date(initialRateLimitUntil) : null;
+    let rateLimitTimer = null;
+    let syncInFlight = false;
+    let queryInProgressNotice = {{ nfse_query_in_progress|tojson }};
+    let queryInProgressMessage = initialGuardMessage || "Ja existe uma consulta em andamento.";
+
+    function formatBrazilianDateInput(value) {
+        const digits = String(value || "").replace(/\D/g, "").slice(0, 8);
+        if (digits.length <= 2) return digits;
+        if (digits.length <= 4) return `${digits.slice(0, 2)}/${digits.slice(2)}`;
+        return `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4)}`;
+    }
+
+    function isValidBrazilianDate(value) {
+        if (!/^\d{2}\/\d{2}\/\d{4}$/.test(value || "")) return false;
+        const [day, month, year] = value.split("/").map(Number);
+        const candidate = new Date(year, month - 1, day);
+        return (
+            candidate.getFullYear() === year &&
+            candidate.getMonth() === month - 1 &&
+            candidate.getDate() === day
+        );
+    }
+
+    function parseDateForComparison(value) {
+        if (!isValidBrazilianDate(value)) return null;
+        const [day, month, year] = value.split("/").map(Number);
+        return new Date(year, month - 1, day);
+    }
+
+    function attachBrazilianDateMask(input) {
+        input.addEventListener("input", () => {
+            input.value = formatBrazilianDateInput(input.value);
+        });
+    }
+
+    function formatDateToBrazilian(date) {
+        const day = String(date.getDate()).padStart(2, "0");
+        const month = String(date.getMonth() + 1).padStart(2, "0");
+        const year = date.getFullYear();
+        return `${day}/${month}/${year}`;
+    }
+
+    function prefillDefaultPeriod() {
+        if (document.getElementById("dataInicial").value || document.getElementById("dataFinal").value) {
+            return;
+        }
+
+        const endDate = new Date();
+        const startDate = new Date();
+        startDate.setDate(endDate.getDate() - 6);
+        document.getElementById("dataInicial").value = formatDateToBrazilian(startDate);
+        document.getElementById("dataFinal").value = formatDateToBrazilian(endDate);
+    }
+
+    function collectSyncPayload() {
+        return {
+            data_inicial: document.getElementById("dataInicial").value || null,
+            data_final: document.getElementById("dataFinal").value || null,
+            tipo: document.getElementById("tipoConsulta").value || "recebidas",
+            baixar_xml: document.getElementById("baixarXml").checked,
+            baixar_pdf: document.getElementById("baixarPdf").checked,
+            termo_busca: document.getElementById("termoBusca").value.trim() || null
+        };
+    }
+
+    function setBanner(level, message) {
+        formAlert.className = `notice-banner notice-${level}`;
+        formAlert.textContent = message;
+    }
+
+    function formatClock(date) {
+        return date.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+    }
+
+    function formatCountdown(targetDate) {
+        const totalSeconds = Math.max(0, Math.floor((targetDate.getTime() - Date.now()) / 1000));
+        const minutes = Math.floor(totalSeconds / 60);
+        const seconds = totalSeconds % 60;
+        return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+    }
+
+    function isRateLimitActive() {
+        return Boolean(rateLimitBlockedUntil && rateLimitBlockedUntil.getTime() > Date.now());
+    }
+
+    function updateSyncButtonState() {
+        syncButton.disabled = syncInFlight || isRateLimitActive() || queryInProgressNotice;
+        if (syncInFlight) {
+            syncButton.textContent = "Consultando...";
+            return;
+        }
+        if (isRateLimitActive()) {
+            syncButton.textContent = `Bloqueado ate ${formatClock(rateLimitBlockedUntil)}`;
+            return;
+        }
+        if (queryInProgressNotice) {
+            syncButton.textContent = "Em execucao";
+            return;
+        }
+        syncButton.textContent = "Consultar e baixar";
+    }
+
+    function renderProgressBar({ active = false, complete = false, label = "" } = {}) {
+        if (!active && !complete) {
+            progressBarShell.hidden = true;
+            progressBar.className = "progress-bar";
+            progressBar.style.width = "0%";
+            progressBarText.textContent = "";
+            return;
+        }
+
+        progressBarShell.hidden = false;
+        progressBar.className = complete ? "progress-bar is-complete" : "progress-bar is-running";
+        progressBar.style.width = complete ? "100%" : "45%";
+        progressBarText.textContent = label || (complete ? "Consulta concluida." : "Consultando lotes oficiais...");
+    }
+
+    function clearRateLimitCountdown() {
+        if (rateLimitTimer) {
+            window.clearInterval(rateLimitTimer);
+            rateLimitTimer = null;
+        }
+    }
+
+    function renderGuardBanner() {
+        if (isRateLimitActive()) {
+            rateLimitBanner.hidden = false;
+            rateLimitBanner.className = "notice-banner notice-warning";
+            rateLimitBannerText.textContent = (
+                `Consulta bloqueada temporariamente por limite da API oficial da NFS-e. ` +
+                `Nova tentativa disponivel apos ${formatClock(rateLimitBlockedUntil)}.`
+            );
+            rateLimitCountdown.textContent = `Contagem regressiva: ${formatCountdown(rateLimitBlockedUntil)}`;
+            setBanner("warning", rateLimitBannerText.textContent);
+            return;
+        }
+
+        if (queryInProgressNotice) {
+            rateLimitBanner.hidden = false;
+            rateLimitBanner.className = "notice-banner notice-info";
+            rateLimitBannerText.textContent = queryInProgressMessage || "Ja existe uma consulta em andamento.";
+            rateLimitCountdown.textContent = "";
+            setBanner("info", rateLimitBannerText.textContent);
+            return;
+        }
+
+        rateLimitBanner.hidden = true;
+        rateLimitBanner.className = "notice-banner notice-warning";
+        rateLimitCountdown.textContent = "";
+    }
+
+    function startRateLimitCountdown() {
+        clearRateLimitCountdown();
+        renderGuardBanner();
+        updateSyncButtonState();
+
+        if (!isRateLimitActive()) {
+            rateLimitBlockedUntil = null;
+            renderGuardBanner();
+            updateSyncButtonState();
+            return;
+        }
+
+        rateLimitTimer = window.setInterval(() => {
+            if (!isRateLimitActive()) {
+                rateLimitBlockedUntil = null;
+                clearRateLimitCountdown();
+                renderGuardBanner();
+                updateSyncButtonState();
+                return;
+            }
+
+            rateLimitCountdown.textContent = `Contagem regressiva: ${formatCountdown(rateLimitBlockedUntil)}`;
+            updateSyncButtonState();
+        }, 1000);
+    }
+
+    function validatePayload(payload) {
+        if (!payload.baixar_xml && !payload.baixar_pdf) {
+            return { ok: false, message: "Selecione pelo menos XML ou PDF antes de iniciar o download." };
+        }
+
+        if (!isValidBrazilianDate(payload.data_inicial || "")) {
+            return { ok: false, message: "Data inicial invalida. Use DD/MM/AAAA." };
+        }
+
+        if (!isValidBrazilianDate(payload.data_final || "")) {
+            return { ok: false, message: "Data final invalida. Use DD/MM/AAAA." };
+        }
+
+        const startDate = parseDateForComparison(payload.data_inicial);
+        const endDate = parseDateForComparison(payload.data_final);
+        if (!startDate || !endDate) {
+            return { ok: false, message: "Revise o periodo informado." };
+        }
+
+        if (startDate > endDate) {
+            return { ok: false, message: "A data inicial nao pode ser maior que a data final." };
+        }
+
+        const periodDays = Math.floor((endDate.getTime() - startDate.getTime()) / 86400000) + 1;
+        if (periodDays > 30) {
+            return { ok: false, message: "O periodo informado nao pode ser superior a 30 dias." };
+        }
+
+        return { ok: true, message: "Consulta pronta para buscar e salvar apenas as NFS-e do periodo informado." };
+    }
+
+    function showSaveToast(data) {
+        const savedCount = Number(data.documents_saved || 0);
+        const foundCount = Number(data.documents_found || 0);
+        const failedCount = Number(data.documents_failed || 0);
+        const savedLocations = Array.isArray(data.saved_locations) ? data.saved_locations : [];
+        const xmlPath = data.caminho_xml || null;
+        const pdfPath = data.caminho_pdf || null;
+        if (!savedCount && !failedCount) {
+            return;
+        }
+
+        if (foundCount === 1 && failedCount === 0) {
+            const singleMessage = [xmlPath ? `XML salvo em: ${xmlPath}` : null, pdfPath ? `PDF salvo em: ${pdfPath}` : null]
+                .filter(Boolean)
+                .join(" | ");
+            window.showInlineToast({
+                variant: "success",
+                title: "Arquivo salvo",
+                message: singleMessage || data.message || `Arquivo salvo na pasta: ${storagePath}`,
+                autoCloseMs: 5000
+            });
+            return;
+        }
+
+        if (savedCount > 1 && failedCount === 0) {
+            const fewFilesMessage = savedCount <= 3 && savedLocations.length
+                ? `Arquivos salvos em: ${savedLocations.join(" | ")}`
+                : null;
+            window.showInlineToast({
+                variant: "success",
+                title: "Arquivos salvos",
+                message: fewFilesMessage || `Download concluido. Arquivos salvos na rede. ${savedCount} arquivo(s) salvo(s).`,
+                autoCloseMs: 5000
+            });
+            return;
+        }
+
+        window.showInlineToast({
+            variant: "warning",
+            title: "Salvamento parcial",
+            message: `${savedCount} arquivo(s) salvo(s) e ${failedCount} com erro. Verifique o log para detalhes.`,
+            autoCloseMs: 5000
+        });
+    }
+
+    function updateProgressSummary(data) {
+        const progressMessage = data.progress_message || data.message || initialProgressMessage || "Sem consulta executada ainda.";
+        progressSummary.textContent = progressMessage;
+    }
+
+    function renderWorkerStatus(data) {
+        if (!data) return;
+        workerStatus.textContent = data.status || "pronto";
+        workerMessage.textContent = data.message || data.progress_message || "Aguardando uma consulta sob demanda.";
+        workerCnpj.textContent = data.cnpj || "---";
+        workerType.textContent = data.query_type || "recebidas";
+        workerXml.textContent = String(data.total_xml ?? data.xml_saved ?? 0);
+        workerPdf.textContent = String(data.total_pdf ?? data.pdf_saved ?? 0);
+        queryInProgressNotice = Boolean(data.running);
+        queryInProgressMessage = data.message || "Consulta em andamento.";
+        renderProgressBar({
+            active: Boolean(data.running),
+            complete: !data.running && ["concluido", "bloqueado", "erro", "parado"].includes(data.status || ""),
+            label: data.progress_message || data.message || ""
+        });
+        if (data.blocked_until) {
+            rateLimitBlockedUntil = new Date(data.blocked_until);
+            startRateLimitCountdown();
+        }
+        updateProgressSummary(data);
+        updateSyncButtonState();
+        renderGuardBanner();
+    }
+
+    function updateResultSummary(data) {
+        resultFound.textContent = String(data.documents_found || 0);
+        resultXml.textContent = String(data.xml_saved || 0);
+        resultPdf.textContent = String(data.pdf_saved || 0);
+        resultFailed.textContent = String(data.documents_failed || 0);
+        resultSkipped.textContent = String(data.documents_skipped || 0);
+        resultBatches.textContent = String(data.batches_processed || 0);
+        resultOutside.textContent = String(data.documents_outside_period || 0);
+        resultFallback.textContent = String(data.pdf_fallback_saved || 0);
+        const summaryLines = Array.isArray(data.summary_lines) ? data.summary_lines : [];
+        const isProgressOnly = data.sync_state === "NFSE_PROGRESS_PENDING_PERIOD";
+        const isWarningState = !data.success || isProgressOnly || data.sync_state === "NFSE_PERIOD_SURPASSED_NO_MATCH";
+        summaryDetails.className = isWarningState ? "sync-message sync-warning" : "sync-message sync-success";
+        summaryDetails.textContent = summaryLines.length ? summaryLines.join(" | ") : (data.message || "Sem resumo detalhado.");
+        updateProgressSummary(data);
+    }
+
+    function updateSavedPathsSummary(data) {
+        const lines = [];
+        if (data.caminho_xml) {
+            lines.push(`XML salvo em: ${data.caminho_xml}`);
+        }
+        if (data.caminho_pdf) {
+            lines.push(`PDF salvo em: ${data.caminho_pdf}`);
+        }
+
+        if (!lines.length) {
+            savePathsSummary.hidden = true;
+            savePathsSummary.textContent = "";
+            return;
+        }
+
+        savePathsSummary.hidden = false;
+        savePathsSummary.textContent = lines.join(" | ");
+    }
+
+    function notifySavedPath(event) {
+        const path = event.currentTarget.dataset.filePath;
+        if (!path) return;
+
+        window.showInlineToast({
+            variant: "success",
+            title: "Arquivo salvo na pasta",
+            message: path,
+            autoCloseMs: 5000
+        });
+    }
+
+    function openGrid() {
+        const payload = collectSyncPayload();
+        const typeStatus = payload.tipo === "emitidas" ? "emitida" : "recebida";
+        const params = new URLSearchParams({
+            document_family: "NFSE",
+            status: typeStatus,
+            date_from: payload.data_inicial,
+            date_to: payload.data_final
+        });
+
+        if (payload.termo_busca) {
+            params.set("search_text", payload.termo_busca);
+        }
+
+        window.location.href = `/documents/view?${params.toString()}`;
+    }
+
+    function triggerSync() {
+        const message = document.getElementById("syncMessage");
+        const payload = collectSyncPayload();
+        const validation = validatePayload(payload);
+
+        if (syncInFlight || queryInProgressNotice) {
+            setBanner("warning", queryInProgressMessage || "Ja existe uma consulta em andamento.");
+            return;
+        }
+
+        if (isRateLimitActive()) {
+            setBanner("warning", rateLimitBannerText.textContent);
+            return;
+        }
+
+        if (!validation.ok) {
+            setBanner("danger", validation.message);
+            return;
+        }
+
+        syncInFlight = true;
+        queryInProgressNotice = false;
+        updateSyncButtonState();
+        renderProgressBar({ active: true, label: "Iniciando consulta em lote..." });
+        message.className = "sync-message sync-loading";
+        message.textContent = "Consulta iniciada. Aguarde enquanto a API oficial localiza e salva os documentos do periodo.";
+        summaryDetails.className = "sync-message sync-loading";
+        summaryDetails.textContent = "Executando consulta sob demanda...";
+        updateSavedPathsSummary({});
+
+        fetch("/sync/manual", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload)
+        })
+            .then((response) => response.json())
+            .then((data) => {
+                syncInFlight = false;
+                renderWorkerStatus({
+                    status: data.success ? "pronto" : (data.sync_state === "NFSE_RATE_LIMITED" ? "bloqueado" : "erro"),
+                    running: false,
+                    message: data.message,
+                    cnpj: workerCnpj.textContent,
+                    query_type: payload.tipo || "recebidas",
+                    total_xml: Number(workerXml.textContent || 0) + Number(data.xml_saved || 0),
+                    total_pdf: Number(workerPdf.textContent || 0) + Number(data.pdf_saved || 0),
+                    blocked_until: data.blocked_until || null
+                });
+                message.className = data.success ? "sync-message sync-success" : "sync-message sync-error";
+                message.textContent = data.message || "Consulta concluida.";
+                updateResultSummary(data);
+                updateSavedPathsSummary(data);
+                showSaveToast(data);
+                setBanner(data.success ? "info" : "danger", message.textContent);
+            })
+            .catch((error) => {
+                syncInFlight = false;
+                queryInProgressNotice = false;
+                updateSyncButtonState();
+                message.className = "sync-message sync-error";
+                message.textContent = `Erro de comunicacao: ${error}`;
+                updateResultSummary({});
+                updateSavedPathsSummary({});
+                summaryDetails.className = "sync-message sync-error";
+                summaryDetails.textContent = message.textContent;
+                renderProgressBar({ complete: true, label: message.textContent });
+                setBanner("danger", message.textContent);
+                renderGuardBanner();
+            });
+    }
+
+    dateInputs.forEach(attachBrazilianDateMask);
+    syncForm.addEventListener("input", () => {
+        if (isRateLimitActive() || queryInProgressNotice) {
+            renderGuardBanner();
+            return;
+        }
+        const payload = collectSyncPayload();
+        const validation = validatePayload(payload);
+        setBanner(validation.ok ? "info" : "warning", validation.message);
+    });
+    prefillDefaultPeriod();
+    updateProgressSummary({});
+    renderProgressBar({});
+    startRateLimitCountdown();
+    renderGuardBanner();
+    updateSyncButtonState();
+</script>
+{% endblock %}

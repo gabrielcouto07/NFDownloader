@@ -1,0 +1,252 @@
+# Fiscal Downloader
+
+Aplicacao FastAPI local focada em download e organizacao de **NFS-e**, com foco principal em **recebidas**.
+
+O fluxo principal operacional e:
+
+1. iniciar o worker de sincronizacao em segundo plano pela home
+2. consultar a distribuicao oficial de NFS-e com o certificado da empresa
+3. avancar incrementalmente por `NSU`, sempre a partir do `next_nsu` salvo
+4. salvar XML/PDF automaticamente no ponto de rede quando houver documentos reais
+5. deixar a grade listar apenas arquivos ja salvos localmente
+
+`Emitidas` continua disponivel, mas `Recebidas` e o padrao da interface.
+
+## Subir rapido
+
+```powershell
+cd nfe_downloader
+.\start.bat
+```
+
+## Como iniciar o sistema
+
+1. abra um terminal na pasta `nfe_downloader`
+2. execute `.\start.bat`
+3. acesse `http://127.0.0.1:8001/`
+4. confirme na tela se o ambiente esta em `REAL/PRODUCAO` ou no modo esperado
+5. verifique o certificado exibido no painel
+6. clique em `Iniciar sincronizacao` uma vez e acompanhe o painel
+
+Se aparecer `ModuleNotFoundError`, rode:
+
+```powershell
+.\venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+Se preferir manual:
+
+```powershell
+cd nfe_downloader
+python -m venv venv
+.\venv\Scripts\python.exe -m pip install -r requirements.txt
+.\venv\Scripts\python.exe app\main.py
+```
+
+URLs:
+
+- `http://127.0.0.1:8001/`
+- `http://127.0.0.1:8001/health`
+- `http://127.0.0.1:8001/sync/status`
+- `http://127.0.0.1:8001/documents/view`
+
+## Integracao real da NFS-e
+
+Arquivos principais:
+
+- `app/clients/nfse_client.py`
+- `app/services/nfse_service.py`
+
+No modo real, o app usa o canal oficial nacional da NFS-e para contribuinte:
+
+- ambiente `producao`: `https://adn.nfse.gov.br/contribuintes`
+- ambiente `homologacao`: `https://adn.producaorestrita.nfse.gov.br/contribuintes`
+
+Autenticacao aplicada:
+
+- certificado A1 (`CERT_FILE` + `CERT_PASSWORD`)
+- mTLS
+- `Authorization: Bearer ...` apenas se `NFSE_API_TOKEN` estiver preenchido
+
+Importante:
+
+- a API oficial do contribuinte nao faz consulta direta por periodo
+- ela distribui documentos em lotes incrementais por `NSU`
+- o app baixa os XMLs oficiais, interpreta cada documento e so depois aplica os filtros de periodo e tipo
+
+Por isso, no primeiro uso real, pode ser preciso processar mais de um lote ate alcancar o periodo desejado.
+
+## Uso centralizado em rede
+
+Rode o motor da API em uma unica instancia central, em um PC/servidor escolhido. Os usuarios acessam pelo navegador usando o IP dessa maquina, por exemplo `http://IP-DO-SERVIDOR:8001/`.
+
+Nao rode a consulta oficial em 3 PCs ao mesmo tempo. Isso aumenta o risco de rate limit, concorrencia e duplicidade. A pasta de rede continua comum (`J:\TI\teste\FiscalDownloader`), e o lock compartilhado continua protegendo execucoes concorrentes.
+
+O sistema nao automatiza nem tenta contornar CAPTCHA do portal. O caminho operacional suportado e API oficial ADN com certificado digital; o portal fica apenas como conferencia visual.
+
+## Configuracao
+
+O `.env` controla o comportamento principal.
+
+Campos mais importantes:
+
+```env
+USE_MOCK_SEFAZ=false
+SEFAZ_ENV=producao
+COMPANY_CNPJ=12345678000195
+CERT_FILE=./empresa.pfx
+CERT_PASSWORD=suasenhaaqui
+XML_STORAGE_DIR=J:\TI\teste\FiscalDownloader
+NFSE_API_TIMEOUT_SECONDS=30
+NFSE_REAL_MAX_BATCHES=1
+NFSE_REAL_MAX_BATCHES_PER_CYCLE=1
+NFSE_REAL_MAX_DOCS_PER_RUN=50
+NFSE_MAX_EMPTY_FILTER_BATCHES=999
+NFSE_REAL_BATCH_PAUSE_MS=0
+NFSE_REAL_START_NSU=
+NFSE_LOCK_TIMEOUT_MINUTES=30
+NFSE_STOP_AFTER_FIRST_MATCH=false
+NFSE_BACKGROUND_SYNC_ENABLED=true
+NFSE_SYNC_INTERVAL_SECONDS=75
+NFSE_STOP_WHEN_REACH_TARGET_PERIOD=true
+NFSE_SAVE_ALL_RECEIVED_DFES=true
+NFSE_RATE_LIMIT_DEFAULT_SECONDS=900
+NFSE_GENERATE_PDF_FALLBACK=true
+NFSE_VALIDATION_MODE=false
+```
+
+Observacoes:
+
+- `NFSE_API_BASE_URL` e opcional. Se ficar vazio, o app usa automaticamente o endpoint oficial do ambiente.
+- `NFSE_API_TOKEN` e opcional.
+- `XML_STORAGE_DIR` define a raiz da rede onde tudo sera salvo.
+- `NFSE_REAL_START_NSU` vazio faz o app continuar do `next_nsu` salvo em arquivo. Preencha esse campo so como override explicito de teste.
+
+## State, cooldown e lock compartilhado
+
+Arquivos operacionais gravados automaticamente em `J:\TI\teste\FiscalDownloader\NFSE`:
+
+- `.state/last_nsu_<cnpj>_<tipo>_<ambiente>.json` guarda `last_nsu`, `next_nsu`, datas do ultimo lote e contadores.
+- `.state/rate_limit_<cnpj>_<ambiente>.json` guarda o bloqueio temporario quando a API oficial responde com `429`.
+- `.locks/nfse_download.lock` serializa a execucao entre varios usuarios da rede.
+
+Regras atuais:
+
+- se houver `rate_limit` ativo, a UI desabilita o botao e o backend nao chama a API oficial
+- se houver lock ativo, outro usuario recebe mensagem de execucao em andamento e nao dispara nova consulta
+- depois de cada lote HTTP 200, o `next_nsu` e salvo imediatamente
+- o app tambem grava `sync_progress_<cnpj>_<tipo>_<ambiente>.json` com o ultimo intervalo de datas lido
+- o worker usa `NFSE_SYNC_INTERVAL_SECONDS=75` entre ciclos; cada ciclo usa `NFSE_REAL_MAX_BATCHES_PER_CYCLE=1` por padrao
+- se o ultimo lote ainda estiver em datas antigas, a tela informa que a consulta incremental ainda nao alcancou o periodo
+
+## Fluxo principal da tela
+
+1. a home envia o formulario para `/sync/start`
+2. o worker retorna imediatamente e a UI passa a consultar `/sync/status` a cada 5 segundos
+3. `NfseService` valida periodo, tipo e formatos em cada ciclo seguro
+4. `NfseClient` consulta o mock local ou a API oficial por NSU
+5. o app interpreta os XMLs oficiais e separa `recebidas`, `emitidas` e `indefinido`
+6. XML e PDF sao salvos no storage; XML bruto tambem pode ir para `.cache/dfe_raw`
+7. a grade mostra somente o que ja foi salvo e filtrado localmente
+
+## Recebidas vs emitidas
+
+- `Recebidas` = fluxo principal da tela
+- `Emitidas` = opcao secundaria
+- o campo `Tipo` envia `recebidas` ou `emitidas`
+- no banco, os arquivos ficam com status `recebida` ou `emitida`
+
+A classificacao real e feita a partir do XML oficial:
+
+- se o CNPJ da empresa estiver no tomador, a nota entra como `recebida`
+- se o CNPJ da empresa estiver no intermediario, a nota entra como `recebida`
+- se o CNPJ da empresa estiver no prestador, a nota entra como `emitida`
+- se o CNPJ da empresa nao aparecer nesses papeis, a nota fica `indefinido` e nao entra nas pastas finais
+
+## Storage na rede
+
+Arquivo principal:
+
+- `app/storage.py`
+
+Estrutura final:
+
+- `NFSE/RECEBIDAS/XML/AAAA/MM`
+- `NFSE/RECEBIDAS/PDF/AAAA/MM`
+- `NFSE/EMITIDAS/XML/AAAA/MM`
+- `NFSE/EMITIDAS/PDF/AAAA/MM`
+
+Regras:
+
+- as pastas sao criadas automaticamente
+- o usuario nao escolhe pasta manualmente
+- o app evita sobrescrita silenciosa
+- se o arquivo ja estiver indexado e ainda existir no disco, o app pula o salvamento e registra isso no log
+
+## Nome dos arquivos
+
+Padrao adotado:
+
+- `NFSE_<RECEBIDA|EMITIDA>_<AAAA-MM-DD>_<CNPJ_PRINCIPAL>_<NUMERO>_<IDENTIFICADOR>.xml`
+- `NFSE_<RECEBIDA|EMITIDA>_<AAAA-MM-DD>_<CNPJ_PRINCIPAL>_<NUMERO>_<IDENTIFICADOR>.pdf`
+
+Regras de normalizacao:
+
+- sem acentos
+- sem espacos
+- sem caracteres invalidos do Windows
+
+## XML e PDF
+
+- o XML vem da distribuicao oficial quando disponivel
+- o PDF oficial ainda nao esta estavel no ambiente consultado
+- quando o PDF oficial nao vem, o app gera um PDF local simples a partir do XML salvo
+
+## Mensagens da UI
+
+A tela principal e a grade mostram:
+
+- quantidade encontrada
+- quantidade salva
+- XML salvos
+- PDF salvos
+- arquivos pulados
+- falhas
+- lotes oficiais processados
+
+Popup curto para operacao:
+
+- poucos arquivos: mostra o caminho salvo
+- lote maior: mostra mensagem resumida de conclusao
+
+Detalhes tecnicos continuam no log.
+
+## Como testar em mock
+
+1. deixe `USE_MOCK_SEFAZ=true`
+2. abra `http://127.0.0.1:8001/`
+3. mantenha `Tipo = Recebidas`
+4. informe um periodo de ate 30 dias
+5. marque `Baixar XML` e `Baixar PDF`
+6. clique em `Iniciar download`
+7. abra a grade em `/documents/view`
+8. confirme os arquivos dentro da arvore `NFSE/RECEBIDAS`
+
+## Como testar em modo real
+
+1. configure `USE_MOCK_SEFAZ=false`
+2. confira `SEFAZ_ENV`, `COMPANY_CNPJ`, `CERT_FILE` e `CERT_PASSWORD`
+3. mantenha `NFSE_API_BASE_URL` vazio para usar o endpoint oficial automatico
+4. deixe `NFSE_REAL_MAX_BATCHES=1` no primeiro teste real
+5. escolha um periodo curto e use primeiro `Recebidas + XML`
+6. clique uma vez e aguarde o retorno completo da tela
+7. se houver `429`, respeite o horario informado no banner antes de tentar de novo
+8. confirme se o state foi atualizado em `.state/last_nsu_<cnpj>_recebidas_<ambiente>.json`
+9. so depois aumente lotes ou habilite XML+PDF juntos
+
+## Testes automatizados
+
+```powershell
+cd nfe_downloader
+.\venv\Scripts\python.exe -m pytest tests -q
+```

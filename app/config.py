@@ -1,0 +1,266 @@
+"""
+Central application configuration.
+"""
+
+import os
+from pathlib import Path
+
+from pydantic import AliasChoices, Field, PrivateAttr
+from pydantic_settings import (
+    BaseSettings,
+    PydanticBaseSettingsSource,
+    SettingsConfigDict,
+)
+
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+class Settings(BaseSettings):
+    """Application settings loaded from .env."""
+
+    _effective_storage_dir: Path | None = PrivateAttr(default=None)
+    _effective_log_file: Path | None = PrivateAttr(default=None)
+
+    app_name: str = "Fiscal Downloader"
+    app_host: str = "127.0.0.1"
+    app_port: int = 8001
+    debug: bool = False
+
+    sqlite_db_path: str = "./data/nfe_downloader.db"
+
+    sefaz_env: str = "homologacao"
+    company_cnpj: str = ""
+    uf_code: str = "31"
+
+    cert_file: str = ""
+    cert_password: str = ""
+
+    xml_storage_dir: str = r"J:\TI\teste\FiscalDownloader"
+
+    use_mock_sefaz: bool = True
+    nfse_api_base_url: str = ""
+    nfse_api_token: str = ""
+    nfse_api_timeout_seconds: int = 30
+    nfse_pdf_official_url_template: str = ""
+    nfse_search_mode: str = "smart"
+    nfse_smart_search_max_calls: int = 15
+    nfse_real_max_batches: int = 100
+    nfse_real_max_batches_per_cycle: int = 1
+    nfse_real_max_docs_per_run: int = 500
+    nfse_max_empty_filter_batches: int = 10
+    nfse_real_stop_after_batches_past_period: int = 3
+    nfse_real_batch_pause_ms: int = 0
+    nfse_real_start_nsu: str = ""
+    nfse_base_nsu: str = "350000000000000"
+    nfse_lock_timeout_minutes: int = 30
+    nfse_validation_mode: bool = False
+    nfse_stop_after_first_match: bool = False
+    nfse_background_sync_enabled: bool = False
+    nfse_sync_interval_seconds: int = 75
+    nfse_stop_when_reach_target_period: bool = True
+    nfse_save_all_received_dfes: bool = True
+    nfse_rate_limit_default_seconds: int = Field(
+        default=900,
+        validation_alias=AliasChoices("NFSE_RATE_LIMIT_DEFAULT_SECONDS", "NFSE_RATE_LIMIT_FALLBACK_SECONDS"),
+    )
+    nfse_rate_limit_max_auto_retry_seconds: int = 5
+    nfse_transient_retry_attempts: int = 2
+    nfse_transient_retry_base_seconds: int = 2
+    nfse_enable_pdf_fallback: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("NFSE_ENABLE_PDF_FALLBACK", "NFSE_GENERATE_PDF_FALLBACK"),
+    )
+    nfse_collision_policy: str = "skip"
+
+    log_level: str = "INFO"
+    log_file: str = r"J:\TI\teste\FiscalDownloader\LOGS\nfedownloader.log"
+    timezone: str = "America/Sao_Paulo"
+    max_files_per_operation: int = 50
+    sefaz_warning_threshold: int = 15
+    sefaz_hard_block_threshold: int = 19
+    sefaz_window_minutes: int = 60
+    real_max_period_days: int = 31
+    real_nsu_retry_cooldown_minutes: int = 5
+    allow_admin_nsu_reset: bool = False
+
+    model_config = SettingsConfigDict(
+        env_file=PROJECT_ROOT / ".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        """Prefer project .env over machine-wide variables."""
+        if os.getenv("NFE_DOWNLOADER_TESTING", "").lower() == "1":
+            return init_settings, env_settings, dotenv_settings, file_secret_settings
+        return init_settings, dotenv_settings, env_settings, file_secret_settings
+
+    def resolve_path(self, value: str) -> Path:
+        """Resolve relative paths from project root."""
+        if not value:
+            return PROJECT_ROOT
+
+        path = Path(value).expanduser()
+        if path.is_absolute():
+            return path
+
+        return (PROJECT_ROOT / path).resolve()
+
+    def mode_label(self) -> str:
+        """Return a short label for UI and logs."""
+        return "MOCK" if self.use_mock_sefaz else f"SEFAZ {self.sefaz_env.upper()}"
+
+    def sefaz_env_label(self) -> str:
+        """Return the active SEFAZ environment label for the UI."""
+        return f"SEFAZ {self.sefaz_env.upper()}"
+
+    def runtime_mode(self) -> str:
+        """Return a simple machine-friendly runtime mode."""
+        return "MOCK" if self.use_mock_sefaz else "REAL"
+
+    def get_nfse_real_start_nsu_override(self) -> int | None:
+        """Return the explicit NSU override when configured for a real test."""
+        candidate = str(self.nfse_real_start_nsu or "").strip()
+        if not candidate:
+            return None
+        return max(0, int(candidate))
+
+    def get_nfse_base_nsu(self) -> int:
+        """Return the configured base NSU used when smart lookup is unavailable."""
+        candidate = str(self.nfse_base_nsu or "").strip()
+        if not candidate:
+            return 0
+        return max(0, int(candidate))
+
+    def get_sefaz_tp_amb(self) -> str:
+        """Return SEFAZ environment code."""
+        return "1" if self.sefaz_env == "producao" else "2"
+
+    def validate_required_fields(self) -> dict[str, str]:
+        """Validate only fields that matter for the current mode."""
+        errors: dict[str, str] = {}
+
+        if self.company_cnpj:
+            if len(self.company_cnpj) != 14 or not self.company_cnpj.isdigit():
+                errors["company_cnpj"] = "CNPJ deve conter 14 digitos numericos"
+        elif not self.use_mock_sefaz:
+            errors["company_cnpj"] = "CNPJ da empresa e obrigatorio no modo real"
+
+        if self.sefaz_env not in ("producao", "homologacao"):
+            errors["sefaz_env"] = "SEFAZ_ENV deve ser 'producao' ou 'homologacao'"
+
+        if self.uf_code:
+            if len(self.uf_code) != 2 or not self.uf_code.isdigit():
+                errors["uf_code"] = "UF_CODE deve conter 2 digitos numericos do codigo IBGE"
+        elif not self.use_mock_sefaz:
+            errors["uf_code"] = "UF_CODE e obrigatorio no modo real"
+
+        if not self.use_mock_sefaz:
+            if not self.cert_file:
+                errors["cert_file"] = "Caminho do certificado nao foi informado"
+            elif not self.resolve_path(self.cert_file).exists():
+                errors["cert_file"] = (
+                    f"Arquivo de certificado nao encontrado: {self.resolve_path(self.cert_file)}"
+                )
+
+            if not self.cert_password:
+                errors["cert_password"] = "Senha do certificado nao foi informada"
+
+        return errors
+
+    def ensure_directories(self) -> None:
+        """Create only the base directories needed for startup."""
+        self.resolve_path(self.sqlite_db_path).parent.mkdir(parents=True, exist_ok=True)
+
+        storage_dir = self._ensure_storage_directory()
+        (storage_dir / "LOGS").mkdir(parents=True, exist_ok=True)
+        (storage_dir / "CONFIG").mkdir(parents=True, exist_ok=True)
+        self.get_nfse_root_path().mkdir(parents=True, exist_ok=True)
+        self.get_nfse_runtime_dir().mkdir(parents=True, exist_ok=True)
+        self.get_nfse_state_dir().mkdir(parents=True, exist_ok=True)
+        self.get_nfse_lock_dir().mkdir(parents=True, exist_ok=True)
+        self.get_nfse_cache_dir().mkdir(parents=True, exist_ok=True)
+        self.get_nfse_quarantine_dir().mkdir(parents=True, exist_ok=True)
+
+        log_file_path = self._resolve_log_file_path(storage_dir)
+        log_file_path.parent.mkdir(parents=True, exist_ok=True)
+        self._effective_log_file = log_file_path
+
+    def get_database_url(self) -> str:
+        """Return SQLAlchemy SQLite URL."""
+        return f"sqlite:///{self.resolve_path(self.sqlite_db_path)}"
+
+    def get_storage_base_path(self) -> Path:
+        """Return the storage root directory."""
+        return self._effective_storage_dir or self.resolve_path(self.xml_storage_dir)
+
+    def get_nfse_root_path(self) -> Path:
+        """Return the dedicated NFS-e root used by the operational downloader."""
+        return self.get_storage_base_path() / "NFSE"
+
+    def get_nfse_runtime_dir(self) -> Path:
+        """Return the shared technical runtime area kept outside the final NFSE tree."""
+        return self.get_storage_base_path() / "CONFIG" / "NFSE_RUNTIME"
+
+    def get_nfse_state_dir(self) -> Path:
+        """Return the shared state folder outside the final NFSE tree."""
+        return self.get_nfse_runtime_dir() / "state"
+
+    def get_nfse_lock_dir(self) -> Path:
+        """Return the shared lock folder outside the final NFSE tree."""
+        return self.get_nfse_runtime_dir() / "locks"
+
+    def get_nfse_lock_file_path(self) -> Path:
+        """Return the shared network lock file path."""
+        return self.get_nfse_lock_dir() / "nfse_download.lock"
+
+    def get_nfse_cache_dir(self) -> Path:
+        """Return the shared technical cache folder outside the final NFSE tree."""
+        return self.get_nfse_runtime_dir() / "cache"
+
+    def get_nfse_quarantine_dir(self) -> Path:
+        """Return the shared quarantine folder outside the final NFSE tree."""
+        return self.get_nfse_runtime_dir() / "quarantine"
+
+    def get_log_file_path(self) -> Path:
+        """Return the effective log file path used by the runtime bootstrap."""
+        return self._effective_log_file or self._resolve_log_file_path(self.get_storage_base_path())
+
+    def _ensure_storage_directory(self) -> Path:
+        preferred = self.resolve_path(self.xml_storage_dir)
+        try:
+            preferred.mkdir(parents=True, exist_ok=True)
+            self._effective_storage_dir = preferred
+            return preferred
+        except OSError:
+            fallback = (PROJECT_ROOT / "data" / "fallback_storage").resolve()
+            fallback.mkdir(parents=True, exist_ok=True)
+            self._effective_storage_dir = fallback
+            return fallback
+
+    def _resolve_log_file_path(self, storage_dir: Path) -> Path:
+        configured = (self.log_file or "").strip()
+        if configured:
+            candidate = Path(configured).expanduser()
+            if candidate.is_absolute():
+                try:
+                    candidate.parent.mkdir(parents=True, exist_ok=True)
+                    return candidate
+                except OSError:
+                    pass
+
+        return storage_dir / "LOGS" / "nfedownloader.log"
+
+
+settings = Settings()
+settings.ensure_directories()
