@@ -73,6 +73,7 @@ Importante:
 - a API oficial do contribuinte nao faz consulta direta por periodo
 - ela distribui documentos em lotes incrementais por `NSU`
 - o app baixa os XMLs oficiais, interpreta cada documento e so depois aplica os filtros de periodo e tipo
+- nao mantemos uma copia local versionada de `nfse_contribuintes_swagger.json`; se o swagger oficial for preciso no futuro, use `https://adn.nfse.gov.br/swagger/v1/swagger.json`
 
 Por isso, no primeiro uso real, pode ser preciso processar mais de um lote ate alcancar o periodo desejado.
 
@@ -167,7 +168,7 @@ A classificacao real e feita a partir do XML oficial:
 
 Arquivo principal:
 
-- `app/storage.py`
+- `app/services/storage_service.py`
 
 Estrutura final:
 

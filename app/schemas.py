@@ -137,6 +137,14 @@ class NsuResetResponse(BaseModel):
     sync_state: Optional[str] = None
 
 
+class LockStatusResponse(BaseModel):
+    """Current shared lock status."""
+
+    locked: bool
+    acquired_at: Optional[datetime] = None
+    age_minutes: float
+
+
 class SyncRequest(BaseModel):
     """NFS-e oriented pre-download filter payload."""
 
@@ -179,6 +187,43 @@ class SyncRequest(BaseModel):
     @classmethod
     def _normalize_query_type(cls, value):
         return normalize_nfse_query_type(value)
+
+
+class SyncDownloadRequest(BaseModel):
+    """Public date-range download request payload."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    date_from: date
+    date_to: date
+    query_type: str = Field(default="emitidas")
+    formats: list[str] = Field(default_factory=lambda: ["XML", "PDF"])
+
+    @field_validator("query_type", mode="before")
+    @classmethod
+    def _normalize_download_query_type(cls, value):
+        return normalize_nfse_query_type(value or "emitidas")
+
+    @field_validator("formats", mode="before")
+    @classmethod
+    def _normalize_formats(cls, value):
+        if value in (None, ""):
+            return ["XML", "PDF"]
+        if isinstance(value, str):
+            value = [value]
+        normalized = [str(item).strip().upper() for item in value if str(item).strip()]
+        return normalized or ["XML", "PDF"]
+
+
+class SyncDownloadStatusResponse(BaseModel):
+    """Current async download job status."""
+
+    job_id: str
+    status: str
+    downloaded: int
+    errors: list[str] = Field(default_factory=list)
+    started_at: datetime
+    finished_at: Optional[datetime] = None
 
 
 class DocumentsListResponse(BaseModel):

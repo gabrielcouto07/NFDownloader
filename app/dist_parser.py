@@ -2,6 +2,8 @@
 Parser for SEFAZ DF-e distribution responses.
 """
 
+# TODO: migrate to nfse_client
+
 from __future__ import annotations
 
 import base64

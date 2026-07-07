@@ -14,6 +14,12 @@ from app.config import settings
 from app.utils import db_now, logger
 
 
+LOCK_BUSY_MESSAGE = (
+    "Download bloqueado: sincronização anterior ainda em andamento. "
+    "Aguarde ou acesse /api/sync/lock-status para liberar."
+)
+
+
 @dataclass
 class LockRecord:
     """Represent the current lock owner on the shared network folder."""
@@ -64,14 +70,29 @@ class LockService:
         """Try to create the shared lock file atomically."""
         stale_record = self.read_active_lock()
         if stale_record is not None:
-            logger.warning(
-                "Tentativa bloqueada por lock compartilhado. arquivo=%s usuario=%s maquina=%s started_at=%s",
-                self.lock_file,
-                stale_record.user,
-                stale_record.machine,
-                stale_record.started_at,
-            )
-            return False, stale_record
+            stale_age_minutes = self._lock_age_minutes(stale_record)
+            if stale_age_minutes > 10:
+                logger.warning(
+                    "Lock antigo detectado. arquivo=%s usuario=%s maquina=%s started_at=%s age_minutes=%.2f",
+                    self.lock_file,
+                    stale_record.user,
+                    stale_record.machine,
+                    stale_record.started_at,
+                    stale_age_minutes,
+                )
+                self.force_release_all_locks()
+                stale_record = None
+            else:
+                logger.warning(
+                    "%s arquivo=%s usuario=%s maquina=%s started_at=%s age_minutes=%.2f",
+                    LOCK_BUSY_MESSAGE,
+                    self.lock_file,
+                    stale_record.user,
+                    stale_record.machine,
+                    stale_record.started_at,
+                    stale_age_minutes,
+                )
+                return False, stale_record
 
         now = db_now()
         record = LockRecord(
@@ -90,6 +111,29 @@ class LockService:
                 json.dump(record.to_payload(), handle, ensure_ascii=True, indent=2)
         except FileExistsError:
             active_record = self.read_active_lock()
+            if active_record is not None and self._lock_age_minutes(active_record) > 10:
+                logger.warning(
+                    "Lock antigo detectado durante acquire. arquivo=%s usuario=%s maquina=%s started_at=%s age_minutes=%.2f",
+                    self.lock_file,
+                    active_record.user,
+                    active_record.machine,
+                    active_record.started_at,
+                    self._lock_age_minutes(active_record),
+                )
+                self.force_release_all_locks()
+                with self.lock_file.open("x", encoding="utf-8") as handle:
+                    json.dump(record.to_payload(), handle, ensure_ascii=True, indent=2)
+                logger.info(
+                    "Lock criado. arquivo=%s usuario=%s maquina=%s tipo=%s periodo=%s..%s expira_em=%s",
+                    self.lock_file,
+                    record.user,
+                    record.machine,
+                    record.query_type,
+                    record.date_from,
+                    record.date_to,
+                    record.expires_at,
+                )
+                return True, record
             return False, active_record or record
 
         logger.info(
@@ -119,6 +163,27 @@ class LockService:
             return
         logger.info("Lock removido. arquivo=%s token=%s", self.lock_file, token)
 
+    def force_release_all_locks(self) -> bool:
+        """Remove the shared lock file unconditionally."""
+        try:
+            self.lock_file.unlink()
+        except FileNotFoundError:
+            return False
+        logger.info("Todos os locks foram removidos forçadamente. arquivo=%s", self.lock_file)
+        return True
+
+    def get_lock_status(self) -> dict[str, object]:
+        """Return the current lock status for API consumers."""
+        record = self.read_active_lock()
+        if record is None:
+            return {"locked": False, "acquired_at": None, "age_minutes": 0.0}
+
+        return {
+            "locked": True,
+            "acquired_at": record.started_at,
+            "age_minutes": round(self._lock_age_minutes(record), 2),
+        }
+
     def read_active_lock(self) -> LockRecord | None:
         """Return the current lock when it is still valid."""
         record = self._read_lock_file()
@@ -144,3 +209,7 @@ class LockService:
             return LockRecord.from_payload(payload)
         except (OSError, ValueError, KeyError):
             return None
+
+    @staticmethod
+    def _lock_age_minutes(record: LockRecord) -> float:
+        return max(0.0, (db_now() - record.started_at).total_seconds() / 60)

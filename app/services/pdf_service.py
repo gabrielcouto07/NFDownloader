@@ -76,7 +76,12 @@ class PdfService:
             logger.warning("PDF embutido rejeitado. nsu=%s motivo=%s", document.nsu, validation.reason)
 
         if document.access_key:
-            official_pdf = await client.download_pdf_by_access_key(document.access_key)
+            try:
+                official_pdf = await client.download_pdf_by_access_key(document.access_key)
+            except Exception as exc:
+                official_pdf = None
+                logger.warning("Falha ao baixar PDF oficial. chave=%s erro=%s", document.access_key, exc)
+
             if official_pdf:
                 validation = validate_pdf_bytes(official_pdf)
                 if validation.valid:
@@ -101,7 +106,12 @@ class PdfService:
                 )
 
             public_portal_loader = getattr(client, "download_public_portal_pdf_by_access_key", None)
-            public_pdf = await public_portal_loader(document.access_key) if callable(public_portal_loader) else None
+            try:
+                public_pdf = await public_portal_loader(document.access_key) if callable(public_portal_loader) else None
+            except Exception as exc:
+                public_pdf = None
+                logger.warning("Falha ao baixar PDF do portal publico. chave=%s erro=%s", document.access_key, exc)
+
             if public_pdf:
                 validation = validate_pdf_bytes(public_pdf)
                 if validation.valid:
@@ -126,6 +136,7 @@ class PdfService:
                 )
 
         if not settings.nfse_enable_pdf_fallback:
+            logger.warning("PDF unavailable for NSU=%s. No file will be created.", document.nsu)
             return PdfResolution(content=None, used_fallback=False, source="none")
 
         xml_content = document.xml_content
@@ -134,20 +145,24 @@ class PdfService:
             document.xml_content = xml_content
 
         if not xml_content:
+            logger.warning("PDF unavailable for NSU=%s. No file will be created.", document.nsu)
             return PdfResolution(content=None, used_fallback=False, source="none")
 
-        fallback = self.build_fallback_pdf_for_document(document, xml_content=xml_content)
+        try:
+            fallback = self.build_fallback_pdf_for_document(document, xml_content=xml_content)
+        except Exception as exc:
+            logger.warning("Falha ao gerar PDF local. nsu=%s erro=%s", document.nsu, exc)
+            logger.warning("PDF unavailable for NSU=%s. No file will be created.", document.nsu)
+            return PdfResolution(content=None, used_fallback=False, source="none")
         validation = validate_pdf_bytes(fallback)
         if not validation.valid:
-            logger.error("PDF fallback gerado invalido. nsu=%s motivo=%s", document.nsu, validation.reason)
-            return PdfResolution(
-                content=None,
-                used_fallback=True,
-                warning=validation.reason,
-                source="fallback",
-                strategy_code="C",
-                strategy_label="C_GERACAO_LOCAL",
+            logger.warning(
+                "PDF fallback gerado invalido para NSU=%s. motivo=%s",
+                document.nsu,
+                validation.reason,
             )
+            logger.warning("PDF unavailable for NSU=%s. No file will be created.", document.nsu)
+            return PdfResolution(content=None, used_fallback=False, source="none")
 
         logger.info(
             "PDF fallback gerado e validado. nsu=%s paginas=%s texto=%s",

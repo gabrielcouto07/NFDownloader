@@ -1,3 +1,5 @@
+# LEGACY — NF-e SEFAZ client. Not used in the NFS-e main flow.
+# Kept for future reference only.
 """
 SEFAZ distribution client with preserved mock mode and real mTLS support.
 """

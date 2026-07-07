@@ -416,11 +416,27 @@ class NfseClient:
                     logger.warning("Falha ao consultar endpoint candidato de PDF oficial. endpoint=%s erro=%s", url, exc)
                     continue
 
+                content_type = (response.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+                payload = response.content or b""
+                logger.info(
+                    "Resposta de PDF oficial recebida. access_key=%s url=%s status=%s content_type=%s",
+                    access_key,
+                    url,
+                    response.status_code,
+                    content_type or "ausente",
+                )
+
                 if response.status_code == 404:
-                    logger.info("Endpoint candidato de PDF oficial respondeu 404. endpoint=%s", url)
+                    logger.warning(
+                        "DANFSe not found at official endpoint for access_key=%s. Document may not be registered on the national portal yet.",
+                        access_key,
+                    )
                     continue
                 if response.status_code in {401, 403, 496}:
-                    logger.warning("Endpoint candidato de PDF oficial rejeitou autenticacao. endpoint=%s", url)
+                    logger.warning(
+                        "mTLS certificate rejected or not authorized for access_key=%s. Check certificate validity and CNPJ binding.",
+                        access_key,
+                    )
                     continue
                 if response.status_code >= 400:
                     logger.warning(
@@ -430,9 +446,16 @@ class NfseClient:
                     )
                     continue
 
-                content_type = (response.headers.get("content-type") or "").lower()
-                payload = response.content or b""
-                if "application/pdf" not in content_type and not payload.startswith(b"%PDF"):
+                if response.status_code == 200 and content_type != "application/pdf":
+                    logger.warning(
+                        "Unexpected Content-Type=%s for access_key=%s. First 200 bytes: %s",
+                        content_type or "ausente",
+                        access_key,
+                        payload[:200],
+                    )
+                    continue
+
+                if not payload.startswith(b"%PDF"):
                     logger.warning(
                         "Endpoint candidato de PDF oficial respondeu sem PDF binario. endpoint=%s content_type=%s",
                         url,
@@ -498,38 +521,9 @@ class NfseClient:
 
     def _build_official_pdf_candidate_urls(self, access_key: str) -> list[str]:
         """Build the explicit candidate URLs tested for strategy A."""
-        urls: list[str] = []
-        if self.pdf_official_url_template:
-            urls.append(
-                self.pdf_official_url_template.format(
-                    access_key=access_key,
-                    base_url=self.api_base_url,
-                    danfse_base_url=self.danfse_base_url,
-                )
-            )
-
-        # Candidate list kept explicit on purpose:
-        # - the public gov.br docs expose a dedicated DANFSE API family,
-        #   but the technical pages require mTLS to inspect in detail;
-        # - the local contribuintes swagger bundled with this repo has no PDF route.
-        urls.extend(
-            [
-                f"{self.danfse_base_url}/DANFSE/{access_key}",
-                f"{self.danfse_base_url}/{access_key}/pdf",
-                f"{self.api_base_url}/DFe/{access_key}/pdf",
-                f"{self.api_base_url}/DANFSE/{access_key}",
-            ]
-        )
-
-        unique_urls: list[str] = []
-        seen: set[str] = set()
-        for url in urls:
-            normalized = url.strip().rstrip("/")
-            if not normalized or normalized in seen:
-                continue
-            seen.add(normalized)
-            unique_urls.append(normalized)
-        return unique_urls
+        if self.environment == "producao":
+            return [f"https://adn.nfse.gov.br/danfse/DANFSE/{access_key}"]
+        return [f"https://adn.producaorestrita.nfse.gov.br/danfse/DANFSE/{access_key}"]
 
     @staticmethod
     def _extract_single_dfe_item(payload: dict[str, Any]) -> dict[str, Any] | None:

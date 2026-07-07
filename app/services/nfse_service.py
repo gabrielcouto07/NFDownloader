@@ -24,7 +24,7 @@ from app.config import settings
 from app.constants import MAX_NFSE_PERIOD_DAYS, normalize_nfse_query_type
 from app.models import AppState, Document, SyncLog
 from app.schemas import NsuResetRequest, NsuResetResponse, SyncRequest, SyncResponse
-from app.services.lock_service import LockRecord, LockService
+from app.services.lock_service import LOCK_BUSY_MESSAGE, LockRecord, LockService
 from app.services.pdf_service import PdfService
 from app.services.state_service import NsuState, SyncProgressState, StateService
 from app.services.storage_service import SaveOutcome, StorageService
@@ -676,8 +676,13 @@ class NfseService:
             return
 
         if resolution.content is None:
-            stats.documents_failed += 1
+            logger.warning("Skipping PDF save for NSU=%s: invalid or missing content", document.nsu)
             stats.warnings.append(f"Falha ao obter o PDF da NFS-e {document.number}.")
+            return
+
+        if not isinstance(resolution.content, bytes) or not resolution.content.startswith(b"%PDF"):
+            logger.warning("Skipping PDF save for NSU=%s: invalid or missing content", document.nsu)
+            stats.warnings.append(f"PDF invalido para a NFS-e {document.number}.")
             return
 
         try:
@@ -954,7 +959,7 @@ class NfseService:
     @staticmethod
     def _build_lock_message(lock_record: LockRecord) -> str:
         return (
-            "Ja existe uma consulta ativa na pasta compartilhada. "
+            f"{LOCK_BUSY_MESSAGE} "
             f"Usuario: {lock_record.user} | Maquina: {lock_record.machine} | "
             f"Inicio: {format_block_until(lock_record.started_at)} | "
             f"Tipo: {lock_record.query_type} | Periodo: {lock_record.date_from:%d/%m/%Y} a {lock_record.date_to:%d/%m/%Y}."
@@ -1229,40 +1234,30 @@ class NfseService:
         *,
         date_from: date,
     ) -> tuple[int, str, NsuState | None]:
-        start_nsu, start_nsu_source, persisted_state = self._resolve_start_nsu(query_type)
-        if self.client.use_mock:
-            return start_nsu, start_nsu_source, persisted_state
-        if start_nsu_source == "base_nsu_env":
-            return start_nsu, start_nsu_source, persisted_state
-        if self.client.search_mode != "smart":
-            return start_nsu, start_nsu_source, persisted_state
-
         try:
-            smart_start_nsu = await self._run_smart_search_start_nsu(date_from)
-        except Exception as exc:
-            logger.warning("Binary search falhou, usando modo sequencial. motivo=%s", exc, exc_info=True)
-            return start_nsu, start_nsu_source, persisted_state
-
-        if smart_start_nsu is None:
-            logger.warning("Binary search falhou, usando modo sequencial")
-            return start_nsu, start_nsu_source, persisted_state
-
-        if start_nsu > smart_start_nsu:
-            logger.info(
-                "Usando NSU de referencia ja mais avancado que a estimativa. nsu_referencia=%s nsu_estimado=%s",
-                start_nsu,
-                smart_start_nsu,
+            persisted_state = self.state_service.get_nsu_state(
+                company_cnpj=settings.company_cnpj,
+                query_type=query_type,
+                environment=settings.sefaz_env,
             )
-            return start_nsu, start_nsu_source, persisted_state
+            if self.client.use_mock:
+                return self._resolve_start_nsu(query_type)
 
-        logger.info(
-            "Binary search: pulando de NSU=%s para NSU=%s",
-            start_nsu,
-            smart_start_nsu,
-        )
-        return smart_start_nsu, "smart", persisted_state
+            estimated_start_nsu = await self._run_estimated_start_nsu(date_from)
+        except Exception as exc:
+            logger.warning("Estimativa de NSU falhou, usando origem sequencial. motivo=%s", exc, exc_info=True)
+            start_nsu, start_nsu_source, fallback_state = self._resolve_start_nsu(query_type)
+            return start_nsu, start_nsu_source, fallback_state
 
-    async def _run_smart_search_start_nsu(self, date_from: date) -> int | None:
+        if estimated_start_nsu is None:
+            logger.warning("Estimativa de NSU indisponivel, usando origem sequencial")
+            start_nsu, start_nsu_source, fallback_state = self._resolve_start_nsu(query_type)
+            return start_nsu, start_nsu_source, fallback_state
+
+        logger.info("Estimated start NSU for %s: %s", date_from, estimated_start_nsu)
+        return estimated_start_nsu, "date_range_estimate", persisted_state
+
+    async def _run_estimated_start_nsu(self, date_from: date) -> int | None:
         estimated_nsu = await self.client.get_nsu_for_date(date_from)
         return estimated_nsu or None
 

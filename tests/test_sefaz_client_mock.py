@@ -6,8 +6,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.dist_parser import DistributionParser
+from app.legacy.sefaz_client import SefazClient
 from app.main import app
-from app.sefaz_client import SefazClient
 
 
 @pytest.mark.asyncio

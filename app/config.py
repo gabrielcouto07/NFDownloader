@@ -48,8 +48,8 @@ class Settings(BaseSettings):
     nfse_real_max_batches: int = 100
     nfse_real_max_batches_per_cycle: int = 1
     nfse_real_max_docs_per_run: int = 500
-    nfse_max_empty_filter_batches: int = 10
-    nfse_real_stop_after_batches_past_period: int = 3
+    nfse_max_empty_filter_batches: int = 15
+    nfse_real_stop_after_batches_past_period: int = 5
     nfse_real_batch_pause_ms: int = 0
     nfse_real_start_nsu: str = ""
     nfse_base_nsu: str = "350000000000000"

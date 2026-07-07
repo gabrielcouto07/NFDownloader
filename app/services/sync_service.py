@@ -21,8 +21,8 @@ from app.config import settings
 from app.dist_parser import DistributionParser, ParsedDocument
 from app.models import AppState, Document, SyncLog
 from app.schemas import NsuResetRequest, NsuResetResponse, SyncRequest, SyncResponse
-from app.sefaz_client import SefazClient
-from app.storage import storage_manager
+from app.legacy.sefaz_client import SefazClient
+from app.services.storage_service import storage_manager
 from app.utils import db_now, format_block_until, logger
 
 
@@ -1409,19 +1409,30 @@ class SyncService:
                     logger.info("Documento XML ja existia: nsu=%s family=%s", document.nsu, document.document_family)
 
                 if self._should_generate_pdf(document, filters) and not self._document_exists(document, file_format="PDF"):
-                    pdf_path = storage_manager.save_pdf(
-                        content=self._build_mock_pdf_content(document),
-                        nsu=document.nsu,
-                        access_key=document.access_key,
-                        document_family=document.document_family,
-                        status=document.status,
-                        reference_date=issue_date,
-                    )
-                    logger.info("Arquivo PDF salvo em disco: %s", pdf_path)
-                    self.db.add(self._build_db_document(document, pdf_path, "PDF", issue_date))
-                    saved_count += 1
-                    saved_paths.append(str(pdf_path))
-                    saved_any = True
+                    pdf_content = self._build_mock_pdf_content(document)
+                    if (
+                        pdf_content is not None
+                        and isinstance(pdf_content, bytes)
+                        and pdf_content.startswith(b"%PDF")
+                    ):
+                        pdf_path = storage_manager.save_pdf(
+                            content=pdf_content,
+                            nsu=document.nsu,
+                            access_key=document.access_key,
+                            document_family=document.document_family,
+                            status=document.status,
+                            reference_date=issue_date,
+                        )
+                        logger.info("Arquivo PDF salvo em disco: %s", pdf_path)
+                        self.db.add(self._build_db_document(document, pdf_path, "PDF", issue_date))
+                        saved_count += 1
+                        saved_paths.append(str(pdf_path))
+                        saved_any = True
+                    else:
+                        logger.warning(
+                            "Skipping PDF save for NSU=%s: invalid or missing content",
+                            document.nsu,
+                        )
 
                 if not saved_any:
                     skipped_count += 1

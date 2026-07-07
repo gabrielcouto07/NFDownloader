@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import shutil
 import tempfile
+import time
 import zipfile
 
 import pytest
@@ -29,8 +30,8 @@ from app.schemas import SyncRequest, SyncResponse
 from app.services.lock_service import LockService
 from app.services.nfse_service import NFSE_SYNC_GUARD
 from app.services.state_service import StateService
+from app.services.storage_service import StorageService, storage_manager
 from app.services.sync_worker import NfseSyncWorker
-from app.storage import StorageManager, storage_manager
 from app.utils import db_now
 
 
@@ -91,7 +92,7 @@ def _recent_period(days: int = 7) -> tuple[str, str]:
 
 def test_storage_resolves_new_nfe_xml_tree():
     with tempfile.TemporaryDirectory() as tempdir:
-        storage = StorageManager(tempdir)
+        storage = StorageService(tempdir)
         target = storage.resolve_document_directory(
             document_family="NFE",
             file_format="XML",
@@ -104,7 +105,7 @@ def test_storage_resolves_new_nfe_xml_tree():
 
 def test_storage_resolves_new_nfse_pdf_tree():
     with tempfile.TemporaryDirectory() as tempdir:
-        storage = StorageManager(tempdir)
+        storage = StorageService(tempdir)
         target = storage.resolve_document_directory(
             document_family="NFSE",
             file_format="PDF",
@@ -117,7 +118,7 @@ def test_storage_resolves_new_nfse_pdf_tree():
 
 def test_rebuild_nfse_structure_removes_legacy_dirs():
     with tempfile.TemporaryDirectory() as tempdir:
-        storage = StorageManager(tempdir)
+        storage = StorageService(tempdir)
         legacy_dir = Path(tempdir) / "NFSE" / "CANCELADAS"
         legacy_dir.mkdir(parents=True, exist_ok=True)
         (legacy_dir / "arquivo.txt").write_text("legacy", encoding="utf-8")
@@ -840,8 +841,148 @@ def test_shared_lock_file_blocks_manual_sync_without_remote_call(client, monkeyp
     payload = response.json()
     assert payload["success"] is False
     assert payload["error_details"] == "NFSE_QUERY_ALREADY_RUNNING"
+    assert payload["message"].startswith(
+        "Download bloqueado: sincronização anterior ainda em andamento."
+    )
     assert "Usuario:" in payload["message"]
     assert called is False
+
+
+def test_stale_lock_is_released_before_manual_sync(client, monkeypatch):
+    lock_service = LockService()
+    acquired, record = lock_service.acquire(
+        query_type="recebidas",
+        date_from=datetime(2026, 6, 10).date(),
+        date_to=datetime(2026, 6, 12).date(),
+    )
+    assert acquired is True
+
+    stale_payload = record.to_payload()
+    stale_payload["started_at"] = (db_now() - timedelta(minutes=15)).isoformat()
+    stale_payload["expires_at"] = (db_now() + timedelta(minutes=15)).isoformat()
+    lock_service.lock_file.write_text(json.dumps(stale_payload, ensure_ascii=True, indent=2), encoding="utf-8")
+
+    called = False
+
+    async def fake_run_manual_nfse_sync(db, payload):
+        nonlocal called
+        called = True
+        return SyncResponse(
+            success=True,
+            message="ok",
+            documents_found=0,
+            documents_saved=0,
+        )
+
+    monkeypatch.setattr("app.routers.sync.run_manual_nfse_sync", fake_run_manual_nfse_sync)
+
+    try:
+        start_date, end_date = _recent_period(3)
+        response = client.post(
+            "/sync/manual",
+            json={
+                "data_inicial": start_date,
+                "data_final": end_date,
+                "tipo": "recebidas",
+                "baixar_xml": True,
+            },
+        )
+    finally:
+        lock_service.force_release_all_locks()
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["success"] is True
+    assert called is True
+    assert lock_service.lock_file.exists() is False
+
+
+def test_lock_status_endpoint_reports_current_lock(client):
+    lock_service = LockService()
+    acquired, record = lock_service.acquire(
+        query_type="recebidas",
+        date_from=datetime(2026, 6, 10).date(),
+        date_to=datetime(2026, 6, 12).date(),
+    )
+    assert acquired is True
+
+    try:
+        response = client.get("/api/sync/lock-status")
+    finally:
+        lock_service.force_release_all_locks()
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["locked"] is True
+    assert payload["acquired_at"] is not None
+    assert payload["age_minutes"] >= 0
+
+
+def test_download_endpoint_starts_job_and_reports_status(client, monkeypatch):
+    async def fake_run_manual_nfse_sync(db, payload):
+        await asyncio.sleep(0)
+        return SyncResponse(
+            success=True,
+            message="ok",
+            documents_found=3,
+            documents_saved=2,
+            documents_failed=0,
+            warnings=[],
+        )
+
+    monkeypatch.setattr("app.routers.sync.run_manual_nfse_sync", fake_run_manual_nfse_sync)
+
+    response = client.post(
+        "/api/sync/download",
+        json={
+            "date_from": "2026-07-05",
+            "date_to": "2026-07-07",
+        },
+    )
+
+    assert response.status_code == 202
+    payload = response.json()
+    assert payload["status"] == "started"
+    assert payload["message"] == "Download initiated"
+    job_id = payload["job_id"]
+
+    status_payload = None
+    for _ in range(20):
+        status_response = client.get(f"/api/sync/download/{job_id}")
+        assert status_response.status_code == 200
+        status_payload = status_response.json()
+        if status_payload["status"] != "running":
+            break
+        time.sleep(0.05)
+
+    assert status_payload is not None
+    assert status_payload["job_id"] == job_id
+    assert status_payload["status"] == "done"
+    assert status_payload["downloaded"] == 2
+    assert status_payload["errors"] == []
+    assert status_payload["started_at"] is not None
+    assert status_payload["finished_at"] is not None
+
+
+def test_download_endpoint_validates_date_range(client):
+    too_large = client.post(
+        "/api/sync/download",
+        json={
+            "date_from": "2026-06-01",
+            "date_to": "2026-07-15",
+        },
+    )
+    assert too_large.status_code == 422
+    assert too_large.json()["detail"] == "Date range too large. Maximum is 31 days per request."
+
+    reversed_range = client.post(
+        "/api/sync/download",
+        json={
+            "date_from": "2026-07-07",
+            "date_to": "2026-07-05",
+        },
+    )
+    assert reversed_range.status_code == 422
 
 
 def test_backend_guard_rejects_concurrent_clicks(client):

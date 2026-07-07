@@ -35,7 +35,7 @@ import pytest
 from app.config import settings
 from app.database import SessionLocal, init_db
 from app.models import AppState, Document, SyncLog
-from app.storage import storage_manager
+from app.services.storage_service import storage_manager
 from app.utils import setup_logging
 
 

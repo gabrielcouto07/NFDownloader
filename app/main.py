@@ -18,7 +18,7 @@ from app.cert_handler import CertificateHandler
 from app.clients.nfse_client import NfseClient
 from app.config import settings
 from app.database import init_db
-from app.routers import documents, sync, ui
+from app.routers import documents, storage, sync, ui
 from app.services.sync_worker import sync_worker
 from app.utils import get_logging_status, setup_logging
 
@@ -106,7 +106,9 @@ def create_app() -> FastAPI:
 
     application.include_router(ui.router, tags=["UI"])
     application.include_router(sync.router, prefix="/sync", tags=["Sincronizacao"])
+    application.include_router(sync.router, prefix="/api/sync", tags=["Sincronizacao"])
     application.include_router(documents.router, prefix="/documents", tags=["Documentos"])
+    application.include_router(storage.router, prefix="/api/storage", tags=["Storage"])
 
     @application.get("/health", tags=["Health"])
     async def health_check():

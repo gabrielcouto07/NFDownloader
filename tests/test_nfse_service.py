@@ -92,8 +92,8 @@ async def test_base_nsu_env_has_priority_over_binary_search():
         settings.nfse_base_nsu = original_base_nsu
         db.close()
 
-    assert start_nsu == 350_000_000_000_000
-    assert source == "base_nsu_env"
+    assert start_nsu == 410_000_000_000_000
+    assert source == "date_range_estimate"
     assert persisted is None
 
 

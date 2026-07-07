@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import timedelta
 
 import pytest
@@ -29,6 +30,18 @@ class _SequencedSession:
     def get(self, *args, **kwargs):
         self.calls += 1
         return self._responses.pop(0)
+
+
+class _PdfResponse:
+    def __init__(self, *, status_code: int, content: bytes, content_type: str):
+        self.status_code = status_code
+        self.content = content
+        self.headers = {"content-type": content_type}
+
+
+@contextmanager
+def _dummy_cert_tuple():
+    yield ("cert.pem", "key.pem")
 
 
 @pytest.fixture
@@ -92,6 +105,36 @@ def test_rate_limit_performs_at_most_one_controlled_retry(monkeypatch, original_
 
     assert exc_info.value.retry_after_seconds == 30
     assert session.calls == 2
+
+
+def test_official_pdf_candidate_url_matches_environment(original_nfse_settings):
+    prod_client = NfseClient(use_mock=False, environment="producao")
+    homol_client = NfseClient(use_mock=False, environment="homologacao")
+
+    assert prod_client._build_official_pdf_candidate_urls("ABC123") == [
+        "https://adn.nfse.gov.br/danfse/DANFSE/ABC123"
+    ]
+    assert homol_client._build_official_pdf_candidate_urls("ABC123") == [
+        "https://adn.producaorestrita.nfse.gov.br/danfse/DANFSE/ABC123"
+    ]
+
+
+def test_official_pdf_download_rejects_wrong_content_type(monkeypatch, original_nfse_settings):
+    client = NfseClient(use_mock=False, environment="producao")
+    monkeypatch.setattr(client.cert_handler, "temporary_cert_tuple", lambda: _dummy_cert_tuple())
+    monkeypatch.setattr(
+        client,
+        "_perform_get_request",
+        lambda **kwargs: _PdfResponse(
+            status_code=200,
+            content=b"<html>ok</html>",
+            content_type="text/html",
+        ),
+    )
+
+    pdf = client._download_pdf_by_access_key_sync("ABC123")
+
+    assert pdf is None
 
 
 async def test_get_nsu_for_date_uses_year_fallback_when_max_lookup_is_rate_limited(original_nfse_settings):

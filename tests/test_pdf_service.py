@@ -93,7 +93,7 @@ def test_generated_pdf_smaller_than_500_bytes_is_rejected():
         validate_generated_pdf_bytes(b"%PDF-1.4\n%%EOF")
 
 
-async def test_invalid_official_pdf_is_rejected_and_fallback_is_used():
+async def test_invalid_official_pdf_is_rejected_and_unavailable_is_returned(monkeypatch):
     document = NfseRemoteDocument(
         document_id="doc-1",
         number="123",
@@ -117,12 +117,52 @@ async def test_invalid_official_pdf_is_rejected_and_fallback_is_used():
         async def download_xml_by_access_key(self, access_key):
             return document.xml_content
 
-    resolution = await PdfService().resolve_pdf(DummyClient(), document)
-    validation = validate_pdf_bytes(resolution.content)
+    monkeypatch.setattr(
+        "app.services.pdf_service.PdfService.build_fallback_pdf_for_document",
+        lambda self, document, xml_content=None: b"not-a-pdf",
+    )
 
-    assert resolution.used_fallback is True
-    assert resolution.strategy_code == "C"
-    assert validation.valid is True
+    resolution = await PdfService().resolve_pdf(DummyClient(), document)
+
+    assert resolution.content is None
+    assert resolution.used_fallback is False
+    assert resolution.source == "none"
+
+
+async def test_pdf_fallback_failure_returns_unavailable(monkeypatch):
+    document = NfseRemoteDocument(
+        document_id="doc-2",
+        number="124",
+        series=None,
+        issue_date=datetime(2026, 6, 10, 9, 0),
+        query_type="recebidas",
+        issuer_name="Fornecedor Teste",
+        issuer_cnpj="11111111000111",
+        recipient_name="Empresa Tomadora",
+        recipient_cnpj="22222222000122",
+        access_key="ABC124",
+        xml_content="<NFSe><nNFSe>124</nNFSe></NFSe>",
+        pdf_content=None,
+        nsu=154,
+    )
+
+    class DummyClient:
+        async def download_pdf_by_access_key(self, access_key):
+            return None
+
+        async def download_xml_by_access_key(self, access_key):
+            return document.xml_content
+
+    monkeypatch.setattr(
+        "app.services.pdf_service.PdfService.build_fallback_pdf_for_document",
+        lambda self, document, xml_content=None: (_ for _ in ()).throw(RuntimeError("boom")),
+    )
+
+    resolution = await PdfService().resolve_pdf(DummyClient(), document)
+
+    assert resolution.content is None
+    assert resolution.used_fallback is False
+    assert resolution.source == "none"
 
 
 def test_nfse_parser_does_not_copy_first_cnpj_to_all_roles():
