@@ -12,6 +12,7 @@ import uuid
 from fastapi import APIRouter, Body, Depends, HTTPException
 from sqlalchemy.orm import Session
 
+from app.cert_handler import CertificateHandler
 from app.config import settings
 from app.database import SessionLocal, get_db
 from app.schemas import (
@@ -30,6 +31,20 @@ from app.utils import db_now, logger
 
 router = APIRouter()
 lock_service = LockService()
+
+
+def _route_error_details(*, payload: SyncRequest, exc: Exception) -> dict[str, str | None]:
+    cert_payload = CertificateHandler(settings).health_payload()
+    return {
+        "query_type": payload.query_type,
+        "date_from": payload.date_from.isoformat() if payload.date_from else None,
+        "date_to": payload.date_to.isoformat() if payload.date_to else None,
+        "environment": settings.sefaz_env,
+        "certificate_cnpj": cert_payload.get("cert_subject_cnpj"),
+        "exception_type": type(exc).__name__,
+        "technical_message": str(exc),
+        "log_hint": str(settings.get_log_file_path()),
+    }
 
 
 @dataclass
@@ -199,13 +214,26 @@ async def manual_sync(
         result = await run_manual_nfse_sync(db, resolved_payload)
         return result
     except Exception as exc:
-        logger.error("Erro durante o download manual de NFS-e: %s", exc, exc_info=True)
+        details = _route_error_details(payload=resolved_payload, exc=exc)
+        logger.error(
+            "Falha inesperada na rota /sync/manual. query_type=%s periodo=%s..%s ambiente=%s cert_cnpj=%s exception_type=%s message=%s",
+            details["query_type"],
+            details["date_from"],
+            details["date_to"],
+            details["environment"],
+            details["certificate_cnpj"],
+            details["exception_type"],
+            details["technical_message"],
+            exc_info=True,
+        )
         return SyncResponse(
             success=False,
-            message="Ocorreu um erro interno durante o download de NFS-e.",
+            message="Falha inesperada ao processar a consulta manual de NFS-e.",
             documents_found=0,
             documents_saved=0,
-            error_details="NFSE_INTERNAL_ERROR",
+            error_code="UNHANDLED_RUNTIME_ERROR",
+            error_details="UNHANDLED_RUNTIME_ERROR",
+            details=details,
             alert_level="error",
             sync_state="NFSE_INTERNAL_ERROR",
         )

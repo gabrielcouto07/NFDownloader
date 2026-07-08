@@ -51,6 +51,8 @@ class StorageService:
         self.logs_dir = self.base_dir / "logs"
         self.exports_dir = self.base_dir / ".exports"
         self.network_quarantine_dir = self.base_dir / ".quarantine"
+        self.shared_runtime_dir = self.base_dir / ".runtime"
+        self.runtime_certificates_dir = self.shared_runtime_dir / "certificates"
         self.runtime_dir = runtime_dir
         self.cache_dir = self.runtime_dir / "cache"
         self.quarantine_dir = self.runtime_dir / "quarantine"
@@ -59,6 +61,8 @@ class StorageService:
             self.logs_dir,
             self.exports_dir,
             self.network_quarantine_dir,
+            self.shared_runtime_dir,
+            self.runtime_certificates_dir,
             self.runtime_dir,
             self.cache_dir,
             self.quarantine_dir,
@@ -723,6 +727,8 @@ class StorageService:
             self.logs_dir.resolve(),
             self.exports_dir.resolve(),
             self.network_quarantine_dir.resolve(),
+            self.shared_runtime_dir.resolve(),
+            self.runtime_certificates_dir.resolve(),
             self.runtime_dir.resolve(),
             self.cache_dir.resolve(),
             self.quarantine_dir.resolve(),

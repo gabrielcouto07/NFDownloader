@@ -10,6 +10,7 @@ from threading import Lock
 
 from sqlalchemy.orm import Session
 
+from app.cert_handler import CertificateHandler
 from app.clients.nfse_client import (
     NfseAuthenticationError,
     NfseBatchProgress,
@@ -19,10 +20,11 @@ from app.clients.nfse_client import (
     NfseFetchResult,
     NfseRateLimitError,
     NfseRemoteDocument,
+    NfseSslError,
 )
 from app.config import settings
 from app.constants import MAX_NFSE_PERIOD_DAYS, normalize_nfse_query_type
-from app.models import AppState, Document, SyncLog
+from app.models import AppState, Document, NfseCursorState, SyncLog
 from app.schemas import NsuResetRequest, NsuResetResponse, SyncRequest, SyncResponse
 from app.services.lock_service import LOCK_BUSY_MESSAGE, LockRecord, LockService
 from app.services.pdf_service import PdfService
@@ -65,6 +67,8 @@ class NfseService:
     """Download, persist and report NFS-e documents."""
 
     DEFAULT_LOOKBACK_DAYS = 7
+    ADN_RETENTION_DAYS = 90
+    NSU_INACTIVITY_WARNING_DAYS = 60
 
     def __init__(self, db: Session):
         self.db = db
@@ -83,6 +87,9 @@ class NfseService:
         latest_progress: NfseBatchProgress | None = None
         latest_nsu_state: NsuState | None = None
         latest_progress_state: SyncProgressState | None = None
+        cursor_state: NfseCursorState | None = None
+        inactivity_warning: str | None = None
+        initial_last_consumed_nsu = 0
         try:
             normalized = self._normalize_filters(filters or SyncRequest())
             date_from, date_to = self._resolve_period(normalized)
@@ -163,10 +170,11 @@ class NfseService:
                 return self._busy_response(self._build_lock_message(lock_record))
             network_lock = lock_record
 
-            start_nsu, start_nsu_source, latest_nsu_state = await self._resolve_search_start_nsu(
-                normalized.query_type,
-                date_from=date_from,
+            start_nsu, start_nsu_source, latest_nsu_state, cursor_state = self._resolve_sequential_start_nsu(
+                normalized.query_type
             )
+            initial_last_consumed_nsu = max(0, int(cursor_state.last_consumed_nsu or "0")) if cursor_state else 0
+            inactivity_warning = self._build_inactivity_warning(cursor_state, date_from=date_from, date_to=date_to)
             sync_log.requested_nsu = f"{start_nsu:015d}"
             sync_log.filters_json = json.dumps(
                 {
@@ -178,6 +186,7 @@ class NfseService:
                     "termo_busca": normalized.search_text,
                     "start_nsu": start_nsu,
                     "start_nsu_source": start_nsu_source,
+                    "last_consumed_nsu": self._format_nsu_value(cursor_state.last_consumed_nsu if cursor_state else "0"),
                 },
                 ensure_ascii=True,
                 sort_keys=True,
@@ -186,6 +195,7 @@ class NfseService:
                 {
                     "last_nsu": latest_nsu_state.last_nsu if latest_nsu_state else None,
                     "next_nsu": latest_nsu_state.next_nsu if latest_nsu_state else None,
+                    "last_consumed_nsu": self._format_nsu_value(cursor_state.last_consumed_nsu if cursor_state else "0"),
                     "start_nsu": start_nsu,
                     "source": start_nsu_source,
                 },
@@ -195,11 +205,8 @@ class NfseService:
             self.db.add(sync_log)
             self.db.commit()
 
-            if start_nsu_source == "base_nsu_env":
-                logger.warning("ATENCAO: usando NFSE_BASE_NSU do .env como ponto de partida manual.")
-
             logger.info(
-                "Fluxo NFS-e sob demanda iniciado. modo=%s tipo=%s periodo=%s..%s xml=%s pdf=%s start_nsu=%s origem_start_nsu=%s destino=%s",
+                "Fluxo NFS-e sob demanda iniciado. modo=%s tipo=%s periodo=%s..%s xml=%s pdf=%s start_nsu=%s origem_start_nsu=%s ultimo_nsu_consumido=%s destino=%s",
                 settings.runtime_mode(),
                 normalized.query_type,
                 date_from,
@@ -208,13 +215,28 @@ class NfseService:
                 normalized.download_pdf,
                 start_nsu,
                 start_nsu_source,
+                cursor_state.last_consumed_nsu if cursor_state else "0",
                 self.storage_service.get_root_path(),
             )
-            logger.info("NSU inicial: %s (origem=%s)", start_nsu, start_nsu_source)
+            logger.info("NSU inicial sequencial: %s (origem=%s)", start_nsu, start_nsu_source)
+            if inactivity_warning:
+                logger.warning(inactivity_warning)
 
             def persist_progress(progress: NfseBatchProgress) -> None:
-                nonlocal latest_progress, latest_nsu_state, latest_progress_state
+                nonlocal latest_progress, latest_nsu_state, latest_progress_state, cursor_state
                 latest_progress = progress
+                cursor_state = self._save_cursor_progress(
+                    query_type=normalized.query_type,
+                    last_consumed_nsu=progress.last_nsu,
+                    last_batch_docs=progress.batch_documents,
+                    last_batch_min_date=progress.batch_date_min,
+                    last_batch_max_date=progress.batch_date_max,
+                    batches_processed=progress.batch_number,
+                    documents_read=progress.documents_read,
+                    documents_in_period=progress.documents_in_period,
+                    stop_reason="batch_processed",
+                    rate_limited=False,
+                )
                 latest_nsu_state = self.state_service.save_last_nsu(
                     company_cnpj=settings.company_cnpj,
                     query_type=normalized.query_type,
@@ -266,16 +288,30 @@ class NfseService:
                     sync_log,
                     app_state=app_state,
                     message="O endpoint oficial da NFS-e nao esta configurado corretamente.",
-                    error_details=str(exc),
+                    error_code="API_CONFIGURATION_ERROR",
+                    details=self._build_error_details(
+                        query_type=normalized.query_type,
+                        date_from=date_from,
+                        date_to=date_to,
+                        exception=exc,
+                        extra_details=getattr(exc, "details", None),
+                    ),
                 )
             except NfseAuthenticationError as exc:
-                error_code, user_message = self._classify_authentication_error(str(exc))
+                error_code, user_message = self._classify_authentication_error(exc)
                 self._update_app_state_error(app_state, error_code, str(exc))
                 return self._finish_with_error(
                     sync_log,
                     app_state=app_state,
                     message=user_message,
-                    error_details=str(exc),
+                    error_code=error_code,
+                    details=self._build_error_details(
+                        query_type=normalized.query_type,
+                        date_from=date_from,
+                        date_to=date_to,
+                        exception=exc,
+                        extra_details=getattr(exc, "details", None),
+                    ),
                 )
             except NfseRateLimitError as exc:
                 message = self._build_rate_limit_message(exc.blocked_until)
@@ -289,6 +325,18 @@ class NfseService:
                     retry_after_seconds=exc.retry_after_seconds,
                 )
                 if latest_nsu_state is not None:
+                    cursor_state = self._save_cursor_progress(
+                        query_type=normalized.query_type,
+                        last_consumed_nsu=latest_nsu_state.last_nsu,
+                        last_batch_docs=latest_nsu_state.last_batch_docs,
+                        last_batch_min_date=latest_nsu_state.last_batch_min_date,
+                        last_batch_max_date=latest_nsu_state.last_batch_max_date,
+                        batches_processed=latest_nsu_state.batches_processed,
+                        documents_read=latest_nsu_state.documents_read,
+                        documents_in_period=latest_nsu_state.documents_in_period,
+                        stop_reason="rate_limited",
+                        rate_limited=True,
+                    )
                     latest_nsu_state = self.state_service.save_last_nsu(
                         company_cnpj=settings.company_cnpj,
                         query_type=normalized.query_type,
@@ -341,30 +389,66 @@ class NfseService:
                     progress_state=latest_progress_state,
                 )
             except NfseClientError as exc:
-                self._update_app_state_error(app_state, "NFSE_CLIENT_ERROR", str(exc))
+                error_code = getattr(exc, "error_code", "API_HTTP_ERROR")
+                user_message = self._build_client_error_message(exc)
+                self._update_app_state_error(app_state, error_code, str(exc))
                 return self._finish_with_error(
                     sync_log,
                     app_state=app_state,
-                    message="Nao foi possivel consultar o servico oficial da NFS-e.",
-                    error_details=str(exc),
+                    message=user_message,
+                    error_code=error_code,
+                    details=self._build_error_details(
+                        query_type=normalized.query_type,
+                        date_from=date_from,
+                        date_to=date_to,
+                        exception=exc,
+                        extra_details=getattr(exc, "details", None),
+                    ),
                 )
             except Exception as exc:
-                self._update_app_state_error(app_state, "NFSE_UNEXPECTED_ERROR", str(exc))
+                self._update_app_state_error(app_state, "UNHANDLED_RUNTIME_ERROR", str(exc))
                 return self._finish_with_error(
                     sync_log,
                     app_state=app_state,
-                    message="Ocorreu um erro inesperado durante o download de NFS-e.",
-                    error_details=str(exc),
+                    message="Falha inesperada durante o download de NFS-e.",
+                    error_code="UNHANDLED_RUNTIME_ERROR",
+                    details=self._build_error_details(
+                        query_type=normalized.query_type,
+                        date_from=date_from,
+                        date_to=date_to,
+                        exception=exc,
+                    ),
                 )
 
             stats = await self._persist_documents(fetch_result.documents, normalized)
-            safe_next_nsu = self._next_nsu_from_fetch_result(fetch_result)
+            state_last_nsu = (
+                int(fetch_result.state_last_nsu)
+                if fetch_result.state_last_nsu is not None
+                else int(fetch_result.last_nsu or 0)
+            )
+            safe_next_nsu = (
+                int(fetch_result.state_next_nsu)
+                if fetch_result.state_next_nsu is not None
+                else self._next_nsu_from_fetch_result(fetch_result)
+            )
             if not self.client.use_mock:
+                cursor_state = self._save_cursor_progress(
+                    query_type=normalized.query_type,
+                    last_consumed_nsu=state_last_nsu,
+                    last_batch_docs=latest_progress.batch_documents if latest_progress else 0,
+                    last_batch_min_date=latest_progress.batch_date_min if latest_progress else fetch_result.batch_date_min,
+                    last_batch_max_date=latest_progress.batch_date_max if latest_progress else fetch_result.batch_date_max,
+                    batches_processed=fetch_result.batches_processed,
+                    documents_read=fetch_result.documents_read,
+                    documents_in_period=fetch_result.docs_in_period,
+                    stop_reason=fetch_result.stop_reason,
+                    rate_limited=False,
+                )
                 latest_nsu_state = self.state_service.save_last_nsu(
                     company_cnpj=settings.company_cnpj,
                     query_type=normalized.query_type,
                     environment=settings.sefaz_env,
-                    last_nsu=fetch_result.last_nsu,
+                    last_nsu=state_last_nsu,
                     next_nsu=safe_next_nsu,
                     last_batch_docs=latest_progress.batch_documents if latest_progress else 0,
                     last_batch_min_date=latest_progress.batch_date_min if latest_progress else fetch_result.batch_date_min,
@@ -402,6 +486,7 @@ class NfseService:
                 fetch_result=fetch_result,
                 stats=stats,
                 progress_state=latest_progress_state,
+                inactivity_warning=inactivity_warning,
             )
             summary_lines = self._build_summary_lines(
                 fetch_result=fetch_result,
@@ -410,6 +495,7 @@ class NfseService:
                 date_from=date_from,
                 date_to=date_to,
                 progress_state=latest_progress_state,
+                inactivity_warning=inactivity_warning,
             )
             message = self._build_user_message(
                 fetch_result=fetch_result,
@@ -418,51 +504,95 @@ class NfseService:
                 date_from=date_from,
                 date_to=date_to,
                 progress_state=latest_progress_state,
+                inactivity_warning=inactivity_warning,
+            )
+            response_success = stats.documents_failed == 0
+            technical_code = fetch_result.search_warning_code
+            technical_message = fetch_result.search_warning_message
+            response_details = self._build_result_details(
+                fetch_result=fetch_result,
+                stats=stats,
+                query_type=normalized.query_type,
+                date_from=date_from,
+                date_to=date_to,
+                start_nsu_source=start_nsu_source,
+                start_nsu=start_nsu,
+                cursor_state=cursor_state,
+                final_state=final_state,
+                inactivity_warning=inactivity_warning,
+                initial_last_consumed_nsu=initial_last_consumed_nsu,
             )
 
             sync_log.finished_at = db_now()
-            sync_log.status = "sucesso" if stats.documents_failed == 0 else "erro"
+            sync_log.status = "sucesso" if response_success else "erro"
             sync_log.message = message
             sync_log.documents_found = fetch_result.docs_in_period
             sync_log.documents_saved = stats.documents_saved
             sync_log.documents_seen = fetch_result.documents_read
-            sync_log.error_details = "\n".join(stats.warnings) if stats.warnings else None
+            sync_log.error_details = (
+                json.dumps(
+                    {
+                        "error_code": technical_code,
+                        "technical_message": technical_message,
+                        "warnings": stats.warnings,
+                    },
+                    ensure_ascii=True,
+                    sort_keys=True,
+                )
+                if technical_code
+                else ("\n".join(stats.warnings) if stats.warnings else None)
+            )
             sync_log.response_ult_nsu = str(fetch_result.last_nsu)
-            sync_log.response_max_nsu = str(fetch_result.last_nsu)
+            sync_log.response_max_nsu = str(state_last_nsu)
             sync_log.sync_state = final_state
             sync_log.state_after = json.dumps(
                 {
-                    "last_nsu": fetch_result.last_nsu,
+                    "last_nsu": state_last_nsu,
                     "next_nsu": safe_next_nsu,
                     "stop_reason": fetch_result.stop_reason,
+                    "last_consumed_nsu": self._format_nsu_value(cursor_state.last_consumed_nsu if cursor_state else "0"),
                 },
                 ensure_ascii=True,
                 sort_keys=True,
             )
             self.db.add(sync_log)
 
-            self._update_app_state_success(
-                app_state,
-                last_nsu=fetch_result.last_nsu,
-                message=message,
-                final_state=final_state,
-            )
+            if response_success:
+                self._update_app_state_success(
+                    app_state,
+                    last_nsu=state_last_nsu,
+                    message=message,
+                    final_state=final_state,
+                )
+            else:
+                self._update_app_state_error(
+                    app_state,
+                    technical_code or ("NFSE_PARTIAL_FAILURE" if stats.documents_saved > 0 else "NFSE_TOTAL_FAILURE"),
+                    technical_message or message,
+                )
             self.db.commit()
 
             logger.info(
-                "NFS-e finalizado | tipo=%s | lotes=%s | docs_lidos=%s | docs_periodo=%s | xml=%s | pdf=%s | "
-                "pdf_fallback=%s | pdf_rate_limited=%s | existentes=%s | fora_periodo=%s | last_nsu=%s | pdf_strategy=%s",
+                "NFS-e finalizado | tipo=%s | lotes=%s | docs_lidos=%s | docs_periodo=%s | recebidos_adn=%s | "
+                "fora_tipo=%s | fora_periodo=%s | fora_busca=%s | xml=%s | pdf=%s | pdf_fallback=%s | "
+                "pdf_rate_limited=%s | existentes=%s | last_nsu=%s | next_nsu=%s | stop_reason=%s | warning_code=%s | pdf_strategy=%s",
                 normalized.query_type,
                 fetch_result.batches_processed,
                 fetch_result.documents_read,
                 fetch_result.docs_in_period,
+                fetch_result.adn_documents_received,
+                fetch_result.filtered_out_by_direction,
+                fetch_result.filtered_out_by_date,
+                fetch_result.filtered_out_by_search,
                 stats.xml_saved,
                 stats.pdf_saved,
                 stats.pdf_fallback_saved,
                 stats.pdf_rate_limited,
                 stats.existing_files,
-                fetch_result.documents_outside_period,
-                fetch_result.last_nsu,
+                state_last_nsu,
+                safe_next_nsu,
+                fetch_result.stop_reason,
+                technical_code,
                 stats.pdf_strategy_summary,
             )
             logger.info(
@@ -483,10 +613,13 @@ class NfseService:
             )
 
             return SyncResponse(
-                success=stats.documents_failed == 0,
+                success=response_success,
                 message=message,
                 documents_found=fetch_result.docs_in_period,
                 documents_saved=stats.documents_saved,
+                error_code=technical_code,
+                error_details=technical_code,
+                details=response_details,
                 documents_failed=stats.documents_failed,
                 documents_skipped=stats.existing_files,
                 xml_saved=stats.xml_saved,
@@ -503,13 +636,14 @@ class NfseService:
                 caminhos_pdf=[str(path) for path in stats.pdf_paths[:10]],
                 warnings=stats.warnings,
                 batches_processed=fetch_result.batches_processed,
-                last_nsu=str(fetch_result.last_nsu),
+                last_nsu=str(state_last_nsu),
                 next_nsu=str(safe_next_nsu),
                 integration_status=fetch_result.integration_status,
                 pdf_strategy=stats.pdf_strategy_summary,
                 sync_state=final_state,
                 stop_reason=fetch_result.stop_reason,
                 query_type=normalized.query_type,
+                alert_level="warning" if technical_code else ("error" if stats.documents_failed else "success"),
                 period_from=date_from.isoformat(),
                 period_to=date_to.isoformat(),
                 batch_date_min=fetch_result.overall_date_min.isoformat() if fetch_result.overall_date_min else None,
@@ -725,6 +859,13 @@ class NfseService:
 
         if outcome.already_exists:
             stats.existing_files += 1
+            logger.info(
+                "Documento ignorado por ja existir localmente. nsu=%s formato=%s caminho=%s total_existentes=%s",
+                document.nsu,
+                file_format,
+                outcome.path,
+                stats.existing_files,
+            )
             return
 
         if file_format == "XML":
@@ -780,8 +921,10 @@ class NfseService:
                 message="Selecione pelo menos XML ou PDF antes de iniciar o download.",
                 documents_found=0,
                 documents_saved=0,
+                error_code="DOWNLOAD_FORMAT_REQUIRED",
                 error_details="DOWNLOAD_FORMAT_REQUIRED",
                 storage_path=str(self.storage_service.get_root_path()),
+                details={"log_hint": str(settings.get_log_file_path())},
             )
 
         if date_from > date_to:
@@ -790,8 +933,10 @@ class NfseService:
                 message="A data inicial nao pode ser maior que a data final.",
                 documents_found=0,
                 documents_saved=0,
+                error_code="INVALID_DATE_RANGE",
                 error_details="INVALID_DATE_RANGE",
                 storage_path=str(self.storage_service.get_root_path()),
+                details={"log_hint": str(settings.get_log_file_path())},
             )
 
         period_days = (date_to - date_from).days + 1
@@ -801,8 +946,10 @@ class NfseService:
                 message="O periodo informado nao pode ser superior a 30 dias.",
                 documents_found=0,
                 documents_saved=0,
+                error_code="NFSE_PERIOD_TOO_LARGE",
                 error_details="NFSE_PERIOD_TOO_LARGE",
                 storage_path=str(self.storage_service.get_root_path()),
+                details={"log_hint": str(settings.get_log_file_path())},
             )
 
         return None
@@ -841,12 +988,30 @@ class NfseService:
         *,
         app_state: AppState,
         message: str,
-        error_details: str,
+        error_code: str,
+        details: dict[str, object] | None = None,
     ) -> SyncResponse:
+        log_details = details or {}
+        logger.error(
+            "Falha na consulta manual NFS-e. error_code=%s query_type=%s periodo=%s..%s ambiente=%s cert_cnpj=%s exc_type=%s detalhe=%s",
+            error_code,
+            log_details.get("query_type"),
+            log_details.get("date_from"),
+            log_details.get("date_to"),
+            log_details.get("environment"),
+            log_details.get("certificate_cnpj"),
+            log_details.get("exception_type"),
+            log_details.get("technical_message"),
+            exc_info=True if log_details.get("exception_type") else False,
+        )
         sync_log.finished_at = db_now()
         sync_log.status = "erro"
         sync_log.message = message
-        sync_log.error_details = error_details
+        sync_log.error_details = json.dumps(
+            {"error_code": error_code, **log_details},
+            ensure_ascii=True,
+            sort_keys=True,
+        )
         sync_log.sync_state = "NFSE_ERROR"
         self.db.add(sync_log)
         self.db.add(app_state)
@@ -856,7 +1021,9 @@ class NfseService:
             message=message,
             documents_found=0,
             documents_saved=0,
-            error_details=error_details,
+            error_code=error_code,
+            error_details=error_code,
+            details=details,
             storage_path=str(self.storage_service.get_root_path()),
             alert_level="error",
             sync_state="NFSE_ERROR",
@@ -909,6 +1076,7 @@ class NfseService:
             message=message,
             documents_found=documents_found,
             documents_saved=0,
+            error_code="NFSE_RATE_LIMITED",
             error_details=error_details,
             blocked_until=blocked_until,
             blocked_reason=blocked_reason,
@@ -916,6 +1084,11 @@ class NfseService:
             storage_path=str(self.storage_service.get_root_path()),
             alert_level="warning",
             sync_state="NFSE_RATE_LIMITED",
+            details={
+                "environment": settings.sefaz_env,
+                "log_hint": str(settings.get_log_file_path()),
+                "blocked_until": blocked_until.isoformat() if blocked_until else None,
+            },
             batches_processed=batches_processed,
             documents_read=documents_read,
             last_nsu=self._format_nsu(last_nsu),
@@ -933,21 +1106,114 @@ class NfseService:
             message=message,
             documents_found=0,
             documents_saved=0,
+            error_code="NFSE_QUERY_ALREADY_RUNNING",
             error_details="NFSE_QUERY_ALREADY_RUNNING",
             storage_path=str(self.storage_service.get_root_path()),
             alert_level="warning",
             sync_state="NFSE_RUNNING",
+            details={
+                "environment": settings.sefaz_env,
+                "log_hint": str(settings.get_log_file_path()),
+            },
         )
 
     @staticmethod
-    def _classify_authentication_error(error_details: str) -> tuple[str, str]:
-        normalized = error_details.lower()
+    def _classify_authentication_error(error: NfseAuthenticationError) -> tuple[str, str]:
+        if isinstance(error, NfseSslError):
+            return "SSL_ERROR", "Falha SSL/mTLS ao acessar a API oficial da NFS-e."
+
+        normalized = str(error).lower()
         if "certificado" in normalized:
             return (
-                "NFSE_CERTIFICATE_ERROR",
+                "AUTH_ERROR",
                 "Certificado digital invalido ou expirado. Verifique o arquivo e a senha.",
             )
-        return "NFSE_AUTH_ERROR", "Acesso negado pelo servico oficial. Verifique o certificado e o CNPJ."
+        return "AUTH_ERROR", "Acesso negado pelo servico oficial. Verifique o certificado e o CNPJ."
+
+    @staticmethod
+    def _build_client_error_message(error: NfseClientError) -> str:
+        code = getattr(error, "error_code", "API_HTTP_ERROR")
+        if code == "SSL_ERROR":
+            return "Falha SSL/mTLS ao consultar o servico oficial da NFS-e."
+        if code == "API_PARSE_ERROR":
+            return "A API oficial da NFS-e retornou um conteudo inesperado."
+        if code == "API_CONFIGURATION_ERROR":
+            return "O endpoint oficial da NFS-e nao esta configurado corretamente."
+        return "Nao foi possivel consultar o servico oficial da NFS-e."
+
+    def _build_error_details(
+        self,
+        *,
+        query_type: str,
+        date_from: date,
+        date_to: date,
+        exception: Exception,
+        extra_details: dict[str, object] | None = None,
+    ) -> dict[str, object]:
+        cert_payload = CertificateHandler(settings).health_payload()
+        details: dict[str, object] = {
+            "query_type": query_type,
+            "date_from": date_from.isoformat(),
+            "date_to": date_to.isoformat(),
+            "environment": settings.sefaz_env,
+            "certificate_cnpj": cert_payload.get("cert_subject_cnpj"),
+            "exception_type": type(exception).__name__,
+            "technical_message": str(exception),
+            "log_hint": str(settings.get_log_file_path()),
+        }
+        if extra_details:
+            for key, value in extra_details.items():
+                if value is not None:
+                    details[key] = value
+        return details
+
+    def _build_result_details(
+        self,
+        *,
+        fetch_result: NfseFetchResult,
+        stats: PersistStats,
+        query_type: str,
+        date_from: date,
+        date_to: date,
+        start_nsu_source: str,
+        start_nsu: int,
+        cursor_state: NfseCursorState | None,
+        final_state: str,
+        inactivity_warning: str | None,
+        initial_last_consumed_nsu: int,
+    ) -> dict[str, object]:
+        return {
+            "query_type": query_type,
+            "date_from": date_from.isoformat(),
+            "date_to": date_to.isoformat(),
+            "environment": settings.sefaz_env,
+            "result_code": final_state.removeprefix("NFSE_"),
+            "start_nsu": start_nsu,
+            "end_nsu": fetch_result.end_nsu or fetch_result.last_nsu,
+            "next_nsu": fetch_result.next_nsu,
+            "start_nsu_source": start_nsu_source,
+            "last_consumed_nsu_before": initial_last_consumed_nsu,
+            "last_consumed_nsu_after": max(0, int(cursor_state.last_consumed_nsu or "0")) if cursor_state else 0,
+            "batches_processed": fetch_result.batches_processed,
+            "stop_reason": fetch_result.stop_reason,
+            "adn_statuses": fetch_result.adn_statuses,
+            "inactivity_warning": inactivity_warning,
+            "documents_received_from_adn": fetch_result.adn_documents_received,
+            "documents_read": fetch_result.documents_read,
+            "filtered_in": fetch_result.docs_in_period,
+            "filtered_out_by_direction": fetch_result.filtered_out_by_direction,
+            "filtered_out_by_date": fetch_result.filtered_out_by_date,
+            "filtered_out_by_search": fetch_result.filtered_out_by_search,
+            "filtered_out_existing": stats.existing_files,
+            "documents_saved": stats.documents_saved,
+            "xml_saved": stats.xml_saved,
+            "pdf_saved": stats.pdf_saved,
+            "pdf_fallback_saved": stats.pdf_fallback_saved,
+            "search_attempts": fetch_result.search_attempts,
+            "search_warning_code": fetch_result.search_warning_code,
+            "search_warning_message": fetch_result.search_warning_message,
+            "log_hint": str(settings.get_log_file_path()),
+        }
 
     @staticmethod
     def _build_rate_limit_message(blocked_until: datetime) -> str:
@@ -983,8 +1249,15 @@ class NfseService:
         date_from: date,
         date_to: date,
         progress_state: SyncProgressState | None,
+        inactivity_warning: str | None,
     ) -> list[str]:
-        if progress_state and progress_state.status == "ainda_nao_alcancou_periodo":
+        if inactivity_warning:
+            status_label = "concluido com aviso de inatividade do certificado"
+        elif fetch_result.reached_end:
+            status_label = "sincronizado ate o NSU mais recente"
+        elif fetch_result.stop_reason in {"max_batches_reached", "max_docs_reached", "max_empty_filter_batches_reached"}:
+            status_label = "parcial; mais NSUs podem permanecer pendentes"
+        elif progress_state and progress_state.status == "ainda_nao_alcancou_periodo":
             status_label = "consulta ainda nao alcancou o periodo"
         elif progress_state and progress_state.status == "periodo_ultrapassado_sem_match":
             status_label = "periodo ultrapassado sem notas compativeis"
@@ -1001,6 +1274,7 @@ class NfseService:
             f"Tipo: {query_type.upper()}",
             f"Periodo solicitado: {date_from:%d/%m/%Y} a {date_to:%d/%m/%Y}",
             f"Encontradas: {fetch_result.docs_in_period}",
+            f"Recebidas da ADN: {fetch_result.adn_documents_received}",
             f"XML salvos: {stats.xml_saved}",
             f"PDF salvos: {stats.pdf_saved}",
             f"PDF bloqueados por rate limit: {stats.pdf_rate_limited}",
@@ -1008,16 +1282,24 @@ class NfseService:
             f"Erros: {stats.documents_failed}",
             f"Lotes percorridos: {fetch_result.batches_processed}",
             f"Documentos lidos: {fetch_result.documents_read}",
-            f"Ignorados fora do periodo: {fetch_result.documents_outside_period}",
+            f"Filtradas fora do tipo: {fetch_result.filtered_out_by_direction}",
+            f"Filtradas fora do periodo: {fetch_result.filtered_out_by_date}",
+            f"Filtradas por busca: {fetch_result.filtered_out_by_search}",
             f"NSU atual: {next_nsu}",
             f"Estrategia de PDF: {stats.pdf_strategy_summary}",
             f"Motivo da parada: {self._translate_stop_reason(fetch_result.stop_reason)}",
         ]
+        if inactivity_warning:
+            summary.append("Observacao: houve alerta de inatividade prolongada do certificado/NSU")
 
         if fetch_result.overall_date_min or fetch_result.overall_date_max:
             min_label = fetch_result.overall_date_min.strftime("%d/%m/%Y") if fetch_result.overall_date_min else "---"
             max_label = fetch_result.overall_date_max.strftime("%d/%m/%Y") if fetch_result.overall_date_max else "---"
             summary.append(f"Periodo dos documentos processados: {min_label} a {max_label}")
+        if fetch_result.search_warning_code:
+            summary.append(f"Codigo tecnico: {fetch_result.search_warning_code}")
+        if fetch_result.search_warning_message:
+            summary.append(f"Diagnostico tecnico: {fetch_result.search_warning_message}")
         if progress_state:
             summary.append(f"Progresso da consulta: {self._progress_status_message(progress_state)}")
         if stats.xml_paths:
@@ -1070,12 +1352,16 @@ class NfseService:
         date_from: date,
         date_to: date,
         progress_state: SyncProgressState | None,
+        inactivity_warning: str | None,
     ) -> str:
         progress_message = self._progress_status_message(progress_state)
 
-        if not fetch_result.api_documents_found:
+        if inactivity_warning:
+            return inactivity_warning
+
+        if not fetch_result.api_documents_found and fetch_result.reached_end:
             return (
-                "Nenhuma NFS-e encontrada no periodo informado nos lotes processados. "
+                "Consulta concluida sem documentos para o periodo informado. "
                 f"NSU atual: {self._next_nsu_from_fetch_result(fetch_result)}."
             )
 
@@ -1092,16 +1378,28 @@ class NfseService:
                     f"{progress_message}"
                 )
             if progress_state and progress_state.status == "periodo_ultrapassado_sem_match":
+                technical_suffix = (
+                    f" Codigo tecnico: {fetch_result.search_warning_code}."
+                    if fetch_result.search_warning_code
+                    else ""
+                )
                 return (
                     f"Nenhuma NFS-e encontrada no periodo {date_from:%d/%m/%Y} a {date_to:%d/%m/%Y} nos lotes processados. "
                     f"Periodo dos documentos processados: {data_min} a {data_max}. "
                     f"NSU atual: {nsu_atual}. Tente ampliar o periodo ou executar uma nova consulta."
+                    f"{technical_suffix}"
                 )
+            technical_suffix = (
+                f" Codigo tecnico: {fetch_result.search_warning_code}."
+                if fetch_result.search_warning_code
+                else ""
+            )
             return (
                 "A API retornou documentos, mas nenhum deles pertencia ao periodo filtrado nos lotes processados. "
                 f"Nenhuma NFS-e encontrada no periodo {date_from:%d/%m/%Y} a {date_to:%d/%m/%Y} nos lotes processados. "
                 f"Periodo dos documentos processados: {data_min} a {data_max}. "
                 f"NSU atual: {nsu_atual}. O app percorreu {fetch_result.batches_processed} lote(s) a partir do NSU {start_nsu}."
+                f"{technical_suffix}"
             )
 
         if fetch_result.docs_in_period == 1 and (stats.xml_paths or stats.pdf_paths):
@@ -1157,28 +1455,21 @@ class NfseService:
         fetch_result: NfseFetchResult,
         stats: PersistStats,
         progress_state: SyncProgressState | None = None,
+        inactivity_warning: str | None = None,
     ) -> str:
-        if not fetch_result.api_documents_found:
-            return "NFSE_API_NO_DOCUMENTS"
-        if progress_state and progress_state.status == "ainda_nao_alcancou_periodo":
-            return "NFSE_PROGRESS_PENDING_PERIOD"
-        if progress_state and progress_state.status == "periodo_ultrapassado_sem_match":
-            return "NFSE_PERIOD_SURPASSED_NO_MATCH"
-        if fetch_result.api_documents_found and fetch_result.docs_in_period == 0:
-            return "NFSE_DOCS_OUTSIDE_PERIOD"
         if stats.documents_failed > 0 and stats.documents_saved == 0:
             return "NFSE_TOTAL_FAILURE"
         if stats.documents_failed > 0 and stats.documents_saved > 0:
             return "NFSE_PARTIAL_FAILURE"
-        if stats.existing_files > 0 and stats.documents_saved == 0:
-            return "NFSE_ALREADY_EXISTING"
-        if stats.pdf_fallback_saved > 0:
-            return "NFSE_PDF_FALLBACK"
-        if stats.pdf_saved > 0:
-            return "NFSE_PDF_SAVED"
-        if stats.xml_saved > 0:
-            return "NFSE_XML_SAVED"
-        return "NFSE_DOCUMENTS_FOUND"
+        if inactivity_warning:
+            return "NFSE_SYNC_CERTIFICATE_INACTIVITY_WARNING"
+        if fetch_result.reached_end:
+            return "NFSE_SYNC_COMPLETED_UP_TO_LATEST_NSU"
+        if progress_state and progress_state.status in {"ainda_nao_alcancou_periodo", "periodo_ultrapassado_sem_match"}:
+            return "NFSE_SYNC_PARTIAL_BATCH_LIMIT_REACHED"
+        if fetch_result.stop_reason in {"max_batches_reached", "max_docs_reached", "max_empty_filter_batches_reached"}:
+            return "NFSE_SYNC_PARTIAL_BATCH_LIMIT_REACHED"
+        return "NFSE_SYNC_PARTIAL_BATCH_LIMIT_REACHED"
 
     @staticmethod
     def _collect_saved_locations(saved_paths: list[Path]) -> list[str]:
@@ -1228,60 +1519,156 @@ class NfseService:
             return app_state.local_blocked_until
         return None
 
-    async def _resolve_search_start_nsu(
+    def _resolve_sequential_start_nsu(
         self,
         query_type: str,
-        *,
-        date_from: date,
-    ) -> tuple[int, str, NsuState | None]:
-        try:
-            persisted_state = self.state_service.get_nsu_state(
-                company_cnpj=settings.company_cnpj,
-                query_type=query_type,
-                environment=settings.sefaz_env,
-            )
-            if self.client.use_mock:
-                return self._resolve_start_nsu(query_type)
-
-            estimated_start_nsu = await self._run_estimated_start_nsu(date_from)
-        except Exception as exc:
-            logger.warning("Estimativa de NSU falhou, usando origem sequencial. motivo=%s", exc, exc_info=True)
-            start_nsu, start_nsu_source, fallback_state = self._resolve_start_nsu(query_type)
-            return start_nsu, start_nsu_source, fallback_state
-
-        if estimated_start_nsu is None:
-            logger.warning("Estimativa de NSU indisponivel, usando origem sequencial")
-            start_nsu, start_nsu_source, fallback_state = self._resolve_start_nsu(query_type)
-            return start_nsu, start_nsu_source, fallback_state
-
-        logger.info("Estimated start NSU for %s: %s", date_from, estimated_start_nsu)
-        return estimated_start_nsu, "date_range_estimate", persisted_state
-
-    async def _run_estimated_start_nsu(self, date_from: date) -> int | None:
-        estimated_nsu = await self.client.get_nsu_for_date(date_from)
-        return estimated_nsu or None
-
-    def _resolve_start_nsu(self, query_type: str) -> tuple[int, str, NsuState | None]:
-        persisted_state = self.state_service.get_nsu_state(
+    ) -> tuple[int, str, NsuState | None, NfseCursorState]:
+        legacy_state = self.state_service.get_nsu_state(
             company_cnpj=settings.company_cnpj,
             query_type=query_type,
             environment=settings.sefaz_env,
         )
-        base_nsu = settings.get_nfse_base_nsu()
-        if base_nsu > 0:
-            logger.info("start_nsu escolhido=%s origem=base_nsu_env", base_nsu)
-            return base_nsu, "base_nsu_env", persisted_state
-        if persisted_state is not None:
-            logger.info("start_nsu escolhido=%s origem=state", persisted_state.next_nsu)
-            return persisted_state.next_nsu, "state", persisted_state
-        logger.info("start_nsu escolhido=0 origem=default")
-        return 0, "default", None
+        cursor_state = self._get_or_create_cursor_state(query_type, legacy_state=legacy_state)
+        last_consumed_nsu = max(0, int(cursor_state.last_consumed_nsu or "0"))
+        start_nsu = 0 if last_consumed_nsu <= 0 else last_consumed_nsu + 1
+        start_source = "database_cursor"
+        if last_consumed_nsu <= 0:
+            start_source = "database_cursor_default_zero"
+        logger.info(
+            "Cursor sequencial resolvido. tipo=%s last_consumed_nsu=%s start_nsu=%s origem=%s",
+            query_type,
+            last_consumed_nsu,
+            start_nsu,
+            start_source,
+        )
+        return start_nsu, start_source, legacy_state, cursor_state
+
+    def _get_or_create_cursor_state(
+        self,
+        query_type: str,
+        *,
+        legacy_state: NsuState | None = None,
+    ) -> NfseCursorState:
+        normalized_type = normalize_nfse_query_type(query_type)
+        target_cnpj = settings.company_cnpj or ""
+        cursor_state = (
+            self.db.query(NfseCursorState)
+            .filter(
+                NfseCursorState.company_cnpj == target_cnpj,
+                NfseCursorState.query_type == normalized_type,
+                NfseCursorState.sefaz_env == settings.sefaz_env,
+            )
+            .order_by(NfseCursorState.id.asc())
+            .first()
+        )
+        if cursor_state is not None:
+            return cursor_state
+
+        app_state = self._get_or_create_app_state()
+        imported_last_nsu = max(0, int(legacy_state.last_nsu)) if legacy_state is not None else 0
+        if imported_last_nsu <= 0:
+            imported_last_nsu = max(0, int(str(app_state.last_nsu_consumed or "0") or "0"))
+        cursor_state = NfseCursorState(
+            company_cnpj=target_cnpj,
+            query_type=normalized_type,
+            sefaz_env=settings.sefaz_env,
+            last_consumed_nsu=f"{imported_last_nsu:015d}",
+            last_batch_docs=legacy_state.last_batch_docs if legacy_state is not None else 0,
+            last_batch_min_date=legacy_state.last_batch_min_date if legacy_state is not None else None,
+            last_batch_max_date=legacy_state.last_batch_max_date if legacy_state is not None else None,
+            batches_processed=legacy_state.batches_processed if legacy_state is not None else 0,
+            documents_read=legacy_state.documents_read if legacy_state is not None else 0,
+            documents_in_period=legacy_state.documents_in_period if legacy_state is not None else 0,
+            last_stop_reason=(
+                legacy_state.stop_reason
+                if legacy_state is not None
+                else (app_state.last_sync_state or "initial_state")
+            ),
+            last_rate_limited=(
+                legacy_state.rate_limited
+                if legacy_state is not None
+                else bool(app_state.last_error_code == "NFSE_RATE_LIMITED")
+            ),
+            updated_at=legacy_state.updated_at if legacy_state is not None else app_state.last_sync_at,
+        )
+        self.db.add(cursor_state)
+        self.db.commit()
+        self.db.refresh(cursor_state)
+        logger.info(
+            "Cursor sequencial criado. tipo=%s cnpj=%s ambiente=%s last_consumed_nsu=%s origem=%s",
+            normalized_type,
+            target_cnpj or "sem_cnpj",
+            settings.sefaz_env,
+            cursor_state.last_consumed_nsu,
+            "legacy_state" if legacy_state is not None else "fresh_zero",
+        )
+        return cursor_state
+
+    def _save_cursor_progress(
+        self,
+        *,
+        query_type: str,
+        last_consumed_nsu: int,
+        last_batch_docs: int,
+        last_batch_min_date: datetime | None,
+        last_batch_max_date: datetime | None,
+        batches_processed: int,
+        documents_read: int,
+        documents_in_period: int,
+        stop_reason: str,
+        rate_limited: bool,
+    ) -> NfseCursorState:
+        cursor_state = self._get_or_create_cursor_state(query_type)
+        cursor_state.last_consumed_nsu = f"{max(0, int(last_consumed_nsu)):015d}"
+        cursor_state.last_batch_docs = max(0, int(last_batch_docs))
+        cursor_state.last_batch_min_date = last_batch_min_date
+        cursor_state.last_batch_max_date = last_batch_max_date
+        cursor_state.batches_processed = max(0, int(batches_processed))
+        cursor_state.documents_read = max(0, int(documents_read))
+        cursor_state.documents_in_period = max(0, int(documents_in_period))
+        cursor_state.last_stop_reason = stop_reason
+        cursor_state.last_rate_limited = bool(rate_limited)
+        self.db.add(cursor_state)
+        self.db.commit()
+        self.db.refresh(cursor_state)
+        return cursor_state
+
+    def _build_inactivity_warning(
+        self,
+        cursor_state: NfseCursorState | None,
+        *,
+        date_from: date,
+        date_to: date,
+    ) -> str | None:
+        if self.client.use_mock or cursor_state is None or cursor_state.updated_at is None:
+            return None
+        age_days = max(0, (db_now() - cursor_state.updated_at).days)
+        if age_days < self.NSU_INACTIVITY_WARNING_DAYS:
+            return None
+
+        retention_start = db_now().date() - timedelta(days=self.ADN_RETENTION_DAYS)
+        warning = (
+            "Aviso ADN/NFS-e: o ultimo NSU consumido ficou sem atualizacao por "
+            f"{age_days} dias (ultima referencia em {cursor_state.updated_at:%Y-%m-%d %H:%M:%S}). "
+            "A documentacao oficial informa que, apos mais de 60 dias sem consulta, a geracao de NSU pode "
+            "reiniciar a partir da primeira consulta seguinte. A distribuicao nacional tambem disponibiliza "
+            f"apenas os ultimos 90 dias (janela aproximada desde {retention_start:%Y-%m-%d})."
+        )
+        if date_from < retention_start or date_to < retention_start:
+            warning += (
+                f" O periodo solicitado {date_from:%Y-%m-%d}..{date_to:%Y-%m-%d} toca datas fora dessa janela."
+            )
+        return warning
 
     @staticmethod
     def _format_nsu(value: int | None) -> str | None:
         if value is None:
             return None
         return f"{int(value):015d}"
+
+    @staticmethod
+    def _format_nsu_value(value: str | int | None) -> str:
+        return f"{max(0, int(value or 0)):015d}"
 
     @staticmethod
     def _seconds_until(value: datetime | None) -> int | None:
@@ -1295,6 +1682,22 @@ class NfseService:
         if candidate > int(fetch_result.last_nsu or 0):
             return candidate
         return int(fetch_result.last_nsu or 0) + 1
+
+    @staticmethod
+    def _merge_min_datetime(current: datetime | None, incoming: datetime | None) -> datetime | None:
+        if current is None:
+            return incoming
+        if incoming is None:
+            return current
+        return min(current, incoming)
+
+    @staticmethod
+    def _merge_max_datetime(current: datetime | None, incoming: datetime | None) -> datetime | None:
+        if current is None:
+            return incoming
+        if incoming is None:
+            return current
+        return max(current, incoming)
 
     @staticmethod
     def _infer_progress_status(

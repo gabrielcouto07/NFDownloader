@@ -3,6 +3,7 @@ Pydantic schemas for API input and output.
 """
 
 from datetime import date, datetime
+from typing import Any
 from typing import Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -73,7 +74,9 @@ class SyncResponse(BaseModel):
     documents_saved: int
     cstat: Optional[str] = None
     next_nsu: Optional[str] = None
+    error_code: Optional[str] = None
     error_details: Optional[str] = None
+    details: Optional[dict[str, Any]] = None
     blocked_until: Optional[datetime] = None
     blocked_reason: Optional[str] = None
     seconds_remaining: Optional[int] = None

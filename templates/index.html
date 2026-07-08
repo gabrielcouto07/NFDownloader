@@ -614,6 +614,24 @@
         });
     }
 
+    function buildSyncErrorMessage(data) {
+        const message = data?.message || "Falha ao sincronizar.";
+        if (!data || data.success) {
+            return message;
+        }
+
+        const parts = [message];
+        if (data.error_code) {
+            parts.push(`Codigo: ${data.error_code}`);
+        }
+
+        const technicalDetail = data.details?.technical_message || data.details?.exception_type || data.error_details;
+        if (technicalDetail) {
+            parts.push(`Detalhe tecnico: ${technicalDetail}`);
+        }
+        return parts.join(" | ");
+    }
+
     function updateProgressSummary(data) {
         const progressMessage = data.progress_message || data.message || initialProgressMessage || "Sem consulta executada ainda.";
         progressSummary.textContent = progressMessage;
@@ -653,10 +671,18 @@
         resultOutside.textContent = String(data.documents_outside_period || 0);
         resultFallback.textContent = String(data.pdf_fallback_saved || 0);
         const summaryLines = Array.isArray(data.summary_lines) ? data.summary_lines : [];
-        const isProgressOnly = data.sync_state === "NFSE_PROGRESS_PENDING_PERIOD";
-        const isWarningState = !data.success || isProgressOnly || data.sync_state === "NFSE_PERIOD_SURPASSED_NO_MATCH";
+        const warningStates = new Set([
+            "NFSE_PROGRESS_PENDING_PERIOD",
+            "NFSE_PERIOD_SURPASSED_NO_MATCH",
+            "NFSE_SYNC_PARTIAL_BATCH_LIMIT_REACHED",
+            "NFSE_SYNC_CERTIFICATE_INACTIVITY_WARNING"
+        ]);
+        const isProgressOnly = warningStates.has(data.sync_state);
+        const isWarningState = !data.success || isProgressOnly;
         summaryDetails.className = isWarningState ? "sync-message sync-warning" : "sync-message sync-success";
-        summaryDetails.textContent = summaryLines.length ? summaryLines.join(" | ") : (data.message || "Sem resumo detalhado.");
+        summaryDetails.textContent = summaryLines.length
+            ? summaryLines.join(" | ")
+            : (data.success ? (data.message || "Sem resumo detalhado.") : buildSyncErrorMessage(data));
         updateProgressSummary(data);
     }
 
@@ -746,10 +772,14 @@
             .then((response) => response.json())
             .then((data) => {
                 syncInFlight = false;
+                const displayMessage = data.success ? (data.message || "Consulta concluida.") : buildSyncErrorMessage(data);
+                const workerStatus = data.sync_state === "NFSE_RATE_LIMITED"
+                    ? "bloqueado"
+                    : (warningStates.has(data.sync_state) ? "aviso" : (data.success ? "pronto" : "erro"));
                 renderWorkerStatus({
-                    status: data.success ? "pronto" : (data.sync_state === "NFSE_RATE_LIMITED" ? "bloqueado" : "erro"),
+                    status: workerStatus,
                     running: false,
-                    message: data.message,
+                    message: displayMessage,
                     cnpj: workerCnpj.textContent,
                     query_type: payload.tipo || "recebidas",
                     total_xml: Number(workerXml.textContent || 0) + Number(data.xml_saved || 0),
@@ -757,11 +787,11 @@
                     blocked_until: data.blocked_until || null
                 });
                 message.className = data.success ? "sync-message sync-success" : "sync-message sync-error";
-                message.textContent = data.message || "Consulta concluida.";
+                message.textContent = displayMessage;
                 updateResultSummary(data);
                 updateSavedPathsSummary(data);
                 showSaveToast(data);
-                setBanner(data.success ? "info" : "danger", message.textContent);
+                setBanner(data.success ? "info" : "danger", displayMessage);
             })
             .catch((error) => {
                 syncInFlight = false;

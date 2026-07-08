@@ -199,6 +199,24 @@
         syncMessage.textContent = message;
     }
 
+    function buildSyncErrorMessage(data) {
+        const message = data?.message || "Falha ao sincronizar.";
+        if (!data || data.success) {
+            return message;
+        }
+
+        const parts = [message];
+        if (data.error_code) {
+            parts.push(`Codigo: ${data.error_code}`);
+        }
+
+        const technicalDetail = data.details?.technical_message || data.details?.exception_type || data.error_details;
+        if (technicalDetail) {
+            parts.push(`Detalhe tecnico: ${technicalDetail}`);
+        }
+        return parts.join(" | ");
+    }
+
     function validateFilters() {
         const dateFrom = document.getElementById("dateFrom").value.trim();
         const dateTo = document.getElementById("dateTo").value.trim();
@@ -462,7 +480,7 @@
                     return;
                 }
 
-                setSyncMessage("error", data.message || data.error_details || "Falha ao sincronizar.");
+                setSyncMessage("error", buildSyncErrorMessage(data));
                 showSavedFilesToast(data);
             })
             .catch((error) => {

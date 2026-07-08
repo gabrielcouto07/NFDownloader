@@ -10,8 +10,10 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.serialization import pkcs12
 from cryptography.x509.oid import NameOID
+import pytest
 
 from app.cert_handler import CertificateHandler
+from app.clients.nfse_client import NfseClient, NfseSslError
 
 
 def _create_test_pfx(tmp_path: Path, password: str) -> Path:
@@ -57,7 +59,7 @@ def test_cert_handler_validates_pkcs12_bundle(tmp_path):
     password = "senha-segura"
     pfx_path = _create_test_pfx(tmp_path, password)
 
-    handler = CertificateHandler(cert_file=str(pfx_path), cert_password=password)
+    handler = CertificateHandler(cert_file=str(pfx_path), cert_password=password, runtime_cert_dir=tmp_path / "runtime")
     result = handler.validate()
 
     assert result["ok"] is True
@@ -69,7 +71,7 @@ def test_cert_handler_validates_pkcs12_bundle(tmp_path):
 def test_cert_handler_rejects_wrong_password(tmp_path):
     pfx_path = _create_test_pfx(tmp_path, "senha-correta")
 
-    handler = CertificateHandler(cert_file=str(pfx_path), cert_password="senha-errada")
+    handler = CertificateHandler(cert_file=str(pfx_path), cert_password="senha-errada", runtime_cert_dir=tmp_path / "runtime")
     result = handler.validate()
 
     assert result["ok"] is False
@@ -77,16 +79,67 @@ def test_cert_handler_rejects_wrong_password(tmp_path):
     assert "Senha do certificado incorreta" in result["message"]
 
 
-def test_cert_handler_provides_temp_cert_tuple(tmp_path):
+def test_runtime_certificate_files_are_created_and_absolute(tmp_path):
     password = "senha-segura"
     pfx_path = _create_test_pfx(tmp_path, password)
-    handler = CertificateHandler(cert_file=str(pfx_path), cert_password=password)
+    runtime_dir = tmp_path / "runtime_certs"
+    handler = CertificateHandler(cert_file=str(pfx_path), cert_password=password, runtime_cert_dir=runtime_dir)
 
-    with handler.temporary_cert_tuple() as cert_tuple:
-        cert_path = Path(cert_tuple[0])
-        key_path = Path(cert_tuple[1])
-        assert cert_path.exists()
-        assert key_path.exists()
+    state = handler.prepare_runtime_certificate_files()
+    cert_path, key_path = handler.get_requests_cert_tuple()
 
-    assert not cert_path.exists()
-    assert not key_path.exists()
+    assert state["valid"] is True
+    assert Path(cert_path).is_absolute()
+    assert Path(key_path).is_absolute()
+    assert Path(cert_path).exists()
+    assert Path(key_path).exists()
+    assert runtime_dir.exists()
+
+
+def test_missing_runtime_files_trigger_automatic_rebuild(tmp_path):
+    password = "senha-segura"
+    pfx_path = _create_test_pfx(tmp_path, password)
+    runtime_dir = tmp_path / "runtime_certs"
+    handler = CertificateHandler(cert_file=str(pfx_path), cert_password=password, runtime_cert_dir=runtime_dir)
+
+    handler.prepare_runtime_certificate_files()
+    cert_path = runtime_dir / "client_cert.pem"
+    key_path = runtime_dir / "client_key.pem"
+    cert_path.unlink()
+    key_path.unlink()
+
+    state = handler.validate_runtime_certificate_files(rebuild_if_missing=True)
+
+    assert state["valid"] is True
+    assert state["rebuilt"] is True
+    assert cert_path.exists()
+    assert key_path.exists()
+
+
+def test_structured_ssl_error_is_raised_when_runtime_files_cannot_be_recreated(tmp_path, monkeypatch):
+    password = "senha-segura"
+    pfx_path = _create_test_pfx(tmp_path, password)
+    handler = CertificateHandler(cert_file=str(pfx_path), cert_password=password, runtime_cert_dir=tmp_path / "runtime_certs")
+    client = NfseClient(use_mock=False)
+    client.cert_handler = handler
+    client.api_base_url = "https://example.test"
+
+    def _raise_runtime_error():
+        raise RuntimeError("Os arquivos runtime do certificado nao puderam ser preparados para a conexao mTLS.")
+
+    monkeypatch.setattr(handler, "get_requests_cert_tuple", _raise_runtime_error)
+
+    with pytest.raises(NfseSslError) as exc_info:
+        client._get_dfe_by_nsu_sync(123)
+
+    assert exc_info.value.error_code == "SSL_ERROR"
+    assert "mTLS" in str(exc_info.value)
+    assert exc_info.value.details["operation"] == "consulta_dfe_por_nsu"
+    assert "runtime_cert_dir" in exc_info.value.details
+
+
+def test_active_certificate_path_does_not_use_named_temporary_file():
+    source = (Path(__file__).resolve().parents[1] / "app" / "cert_handler.py").read_text(encoding="utf-8")
+    assert "NamedTemporaryFile" not in source
+    assert "TemporaryDirectory" not in source
+    assert "tempfile" not in source

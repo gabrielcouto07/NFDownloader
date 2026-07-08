@@ -105,8 +105,19 @@ async def lifespan(_: FastAPI):
         f"endpoint_nfs_e={startup_client.api_base_url}",
         settings,
     )
+    logger.warning(
+        "[STARTUP] DANFSe legacy API scheduled for discontinuation on 2026-07-15. "
+        "Local PDF generation from XML will become the primary path."
+    )
+    write_startup_log(
+        "[STARTUP] DANFSe legacy API scheduled for discontinuation on 2026-07-15. "
+        "Local PDF generation from XML will become the primary path.",
+        settings,
+    )
 
-    cert_status = CertificateHandler(settings).health_payload()
+    certificate_handler = CertificateHandler(settings)
+    runtime_cert_state = certificate_handler.prepare_runtime_certificate_files()
+    cert_status = certificate_handler.health_payload()
     logger.info(
         "[STARTUP] Ambiente ativo=%s endpoint=%s tpAmb=%s cert_cnpj=%s",
         settings.sefaz_env.upper(),
@@ -127,6 +138,20 @@ async def lifespan(_: FastAPI):
     )
     write_startup_log(
         f"[STARTUP] cert_status={cert_status.get('cert_status')} cert_expires={cert_status.get('cert_expires')}",
+        settings,
+    )
+    logger.info(
+        "[STARTUP] cert_runtime_dir=%s prepared=%s cert_exists=%s key_exists=%s",
+        cert_status.get("cert_runtime_dir"),
+        runtime_cert_state.get("prepared"),
+        cert_status.get("cert_runtime_cert_exists"),
+        cert_status.get("cert_runtime_key_exists"),
+    )
+    write_startup_log(
+        "[STARTUP] cert_runtime_dir="
+        f"{cert_status.get('cert_runtime_dir')} prepared={runtime_cert_state.get('prepared')} "
+        f"cert_exists={cert_status.get('cert_runtime_cert_exists')} "
+        f"key_exists={cert_status.get('cert_runtime_key_exists')}",
         settings,
     )
 
@@ -186,6 +211,14 @@ def create_app() -> FastAPI:
             "port": settings.app_port,
             "sefaz_env": settings.sefaz_env,
             "sefaz_endpoint": nfse_client.api_base_url,
+            "danfse_endpoint": nfse_client.danfse_base_url,
+            "danfse_api_deprecated": settings.is_nfse_danfse_api_deprecated(),
+            "danfse_hard_dependency": False,
+            "pdf_generation_mode": (
+                "local_primary"
+                if settings.is_nfse_danfse_api_deprecated()
+                else "transition_prefers_local_xml"
+            ),
             "sefaz_tp_amb": settings.get_sefaz_tp_amb(),
             "storage_path": str(settings.get_storage_base_path()),
             "storage": storage_manager.get_storage_info(),
@@ -195,6 +228,20 @@ def create_app() -> FastAPI:
                 "misplaced_files": len(storage_audit["misplaced_files"]),
             },
             "logging": get_logging_status(),
+            "certificate_runtime": {
+                "runtime_dir": cert_status.get("cert_runtime_dir"),
+                "prepared": cert_status.get("cert_runtime_prepared"),
+                "cert_path": cert_status.get("cert_runtime_cert_path"),
+                "key_path": cert_status.get("cert_runtime_key_path"),
+                "chain_path": cert_status.get("cert_runtime_chain_path"),
+                "cert_exists": cert_status.get("cert_runtime_cert_exists"),
+                "key_exists": cert_status.get("cert_runtime_key_exists"),
+                "chain_exists": cert_status.get("cert_runtime_chain_exists"),
+                "cert_readable": cert_status.get("cert_runtime_cert_readable"),
+                "key_readable": cert_status.get("cert_runtime_key_readable"),
+                "chain_readable": cert_status.get("cert_runtime_chain_readable"),
+                "metadata_exists": cert_status.get("cert_runtime_metadata_exists"),
+            },
             "safety": {
                 "max_files_per_operation": settings.max_files_per_operation,
                 "sefaz_warning_threshold": settings.sefaz_warning_threshold,

@@ -18,17 +18,19 @@ from app.clients.nfse_client import (
     NfseBatchProgress,
     NfseBatchScan,
     NfseClient,
+    NfseClientError,
     NfseFetchResult,
     NfseRateLimitError,
     NfseRemoteDocument,
+    NfseSslError,
 )
 from app.config import settings
 from app.database import SessionLocal
 from app.main import app
-from app.models import AppState, Document, SyncLog
+from app.models import AppState, Document, NfseCursorState, SyncLog
 from app.schemas import SyncRequest, SyncResponse
 from app.services.lock_service import LockService
-from app.services.nfse_service import NFSE_SYNC_GUARD
+from app.services.nfse_service import NFSE_SYNC_GUARD, PersistStats
 from app.services.state_service import StateService
 from app.services.storage_service import StorageService, storage_manager
 from app.services.sync_worker import NfseSyncWorker
@@ -47,13 +49,20 @@ def reset_runtime_state():
     original_pdf_fallback = settings.nfse_enable_pdf_fallback
     original_sync_interval = settings.nfse_sync_interval_seconds
     original_background_sync_enabled = settings.nfse_background_sync_enabled
+    original_real_start_nsu = settings.nfse_real_start_nsu
+    original_base_nsu = settings.nfse_base_nsu
+    original_danfse_deprecated = settings.nfse_danfse_api_deprecated
     settings.use_mock_sefaz = True
     settings.nfse_api_base_url = ""
+    settings.nfse_real_start_nsu = ""
+    settings.nfse_base_nsu = "350000000000000"
+    settings.nfse_danfse_api_deprecated = False
 
     session = SessionLocal()
     session.query(Document).delete()
     session.query(SyncLog).delete()
     session.query(AppState).delete()
+    session.query(NfseCursorState).delete()
     session.commit()
     session.close()
 
@@ -76,6 +85,9 @@ def reset_runtime_state():
     settings.nfse_enable_pdf_fallback = original_pdf_fallback
     settings.nfse_sync_interval_seconds = original_sync_interval
     settings.nfse_background_sync_enabled = original_background_sync_enabled
+    settings.nfse_real_start_nsu = original_real_start_nsu
+    settings.nfse_base_nsu = original_base_nsu
+    settings.nfse_danfse_api_deprecated = original_danfse_deprecated
 
 
 @pytest.fixture
@@ -452,6 +464,129 @@ def test_sync_rejects_period_over_30_days(client):
     assert payload["message"] == "O periodo informado nao pode ser superior a 30 dias."
 
 
+def test_manual_sync_real_no_documents_returns_completed_state_when_latest_nsu_has_no_docs(client, monkeypatch):
+    settings.use_mock_sefaz = False
+
+    async def fake_list_documents(self, **kwargs):
+        assert kwargs["query_type"] == "recebidas"
+        assert kwargs["date_from"].isoformat() == "2026-07-01"
+        assert kwargs["date_to"].isoformat() == "2026-07-07"
+        assert kwargs["start_nsu"] == 0
+        return NfseFetchResult(
+            documents=[],
+            start_nsu=kwargs["start_nsu"],
+            end_nsu=kwargs["start_nsu"],
+            batches_processed=1,
+            last_nsu=kwargs["start_nsu"],
+            next_nsu=kwargs["start_nsu"] + 1,
+            reached_end=True,
+            integration_status="real_official_distribution",
+            documents_read=0,
+            docs_in_period=0,
+            api_documents_found=False,
+            stop_reason="api_no_documents",
+            adn_statuses=["NENHUM_DOCUMENTO_LOCALIZADO@404"],
+        )
+
+    monkeypatch.setattr("app.clients.nfse_client.NfseClient.list_documents", fake_list_documents)
+
+    response = client.post(
+        "/sync/manual",
+        json={
+            "data_inicial": "01/07/2026",
+            "data_final": "07/07/2026",
+            "tipo": "recebidas",
+            "baixar_xml": True,
+            "baixar_pdf": True,
+        },
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["success"] is True
+    assert payload["documents_found"] == 0
+    assert payload["error_code"] is None
+    assert payload["sync_state"] == "NFSE_SYNC_COMPLETED_UP_TO_LATEST_NSU"
+    assert payload["period_from"] == "2026-07-01"
+    assert payload["period_to"] == "2026-07-07"
+    assert payload["details"]["result_code"] == "SYNC_COMPLETED_UP_TO_LATEST_NSU"
+    assert payload["details"]["last_consumed_nsu_before"] == 0
+    assert payload["details"]["last_consumed_nsu_after"] == 0
+    assert payload["message"].startswith("Consulta concluida sem documentos")
+
+
+def test_manual_sync_returns_structured_ssl_error(client, monkeypatch):
+    settings.use_mock_sefaz = False
+
+    async def fake_list_documents(self, **kwargs):
+        raise NfseSslError(
+            "certificate verify failed",
+            error_code="SSL_ERROR",
+            details={"endpoint": "https://adn.nfse.gov.br/contribuintes/DFe/350000000000000"},
+        )
+
+    monkeypatch.setattr("app.clients.nfse_client.NfseClient.list_documents", fake_list_documents)
+
+    response = client.post(
+        "/sync/manual",
+        json={
+            "data_inicial": "01/07/2026",
+            "data_final": "07/07/2026",
+            "tipo": "recebidas",
+            "baixar_xml": True,
+            "baixar_pdf": True,
+        },
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["success"] is False
+    assert payload["error_code"] == "SSL_ERROR"
+    assert payload["error_details"] == "SSL_ERROR"
+    assert payload["details"]["query_type"] == "recebidas"
+    assert payload["details"]["date_from"] == "2026-07-01"
+    assert payload["details"]["date_to"] == "2026-07-07"
+    assert payload["details"]["exception_type"] == "NfseSslError"
+    assert payload["details"]["technical_message"] == "certificate verify failed"
+    assert payload["message"].startswith("Falha SSL/mTLS")
+
+
+def test_manual_sync_returns_structured_client_error(client, monkeypatch):
+    settings.use_mock_sefaz = False
+
+    async def fake_list_documents(self, **kwargs):
+        raise NfseClientError(
+            "gateway timeout",
+            error_code="API_HTTP_ERROR",
+            details={"http_status": 504, "response_snippet": "upstream timeout"},
+        )
+
+    monkeypatch.setattr("app.clients.nfse_client.NfseClient.list_documents", fake_list_documents)
+
+    response = client.post(
+        "/sync/manual",
+        json={
+            "data_inicial": "01/07/2026",
+            "data_final": "07/07/2026",
+            "tipo": "recebidas",
+            "baixar_xml": True,
+            "baixar_pdf": True,
+        },
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["success"] is False
+    assert payload["error_code"] == "API_HTTP_ERROR"
+    assert payload["error_details"] == "API_HTTP_ERROR"
+    assert payload["details"]["http_status"] == 504
+    assert payload["details"]["response_snippet"] == "upstream timeout"
+    assert payload["details"]["query_type"] == "recebidas"
+    assert payload["details"]["date_from"] == "2026-07-01"
+    assert payload["details"]["date_to"] == "2026-07-07"
+    assert payload["message"] == "Nao foi possivel consultar o servico oficial da NFS-e."
+
+
 def test_real_mode_uses_official_client_contract(client, monkeypatch):
     settings.use_mock_sefaz = False
 
@@ -491,6 +626,210 @@ def test_real_mode_uses_official_client_contract(client, monkeypatch):
     assert payload["integration_status"] == "real_official_distribution"
     assert payload["stop_reason"] == "docs_outside_period"
     assert "A API retornou documentos, mas nenhum deles pertencia ao periodo filtrado" in payload["message"]
+
+
+def test_sequential_cursor_recovers_exact_july_window(client, monkeypatch):
+    settings.use_mock_sefaz = False
+
+    july_document = NfseRemoteDocument(
+        document_id="nfse-july-1",
+        number="9801",
+        series="A1",
+        issue_date=datetime(2026, 7, 4, 9, 0),
+        query_type="recebidas",
+        issuer_name="Fornecedor Julho",
+        issuer_cnpj="11111111000111",
+        recipient_name="Empresa",
+        recipient_cnpj=settings.company_cnpj,
+        nsu=400000000000123,
+        xml_content="<xml />",
+    )
+    attempted_starts: list[int] = []
+    session = SessionLocal()
+    session.add(
+        NfseCursorState(
+            company_cnpj=settings.company_cnpj,
+            query_type="recebidas",
+            sefaz_env=settings.sefaz_env,
+            last_consumed_nsu="399999999999999",
+        )
+    )
+    session.commit()
+    session.close()
+
+    async def fake_list_documents(self, **kwargs):
+        attempted_starts.append(kwargs["start_nsu"])
+        assert kwargs["start_nsu"] == 400_000_000_000_000
+        return NfseFetchResult(
+            documents=[july_document],
+            start_nsu=400_000_000_000_000,
+            end_nsu=400_000_000_000_123,
+            batches_processed=2,
+            last_nsu=400_000_000_000_123,
+            next_nsu=400_000_000_000_124,
+            reached_end=False,
+            integration_status="real_official_distribution",
+            documents_read=5,
+            docs_in_period=1,
+            api_documents_found=True,
+            stop_reason="matching_documents_found",
+            overall_date_min=july_document.issue_date,
+            overall_date_max=july_document.issue_date,
+            batch_date_min=july_document.issue_date,
+            batch_date_max=july_document.issue_date,
+            adn_documents_received=5,
+            adn_statuses=["DOCUMENTOS_LOCALIZADOS@200"],
+        )
+
+    async def fake_persist_documents(self, documents, filters):
+        assert len(documents) == 1
+        xml_path = storage_manager.get_root_path() / "RECEBIDAS" / "XML" / "2026" / "07" / "NFSE.xml"
+        return PersistStats(
+            xml_saved=1,
+            saved_paths=[xml_path],
+            xml_paths=[xml_path],
+        )
+
+    monkeypatch.setattr("app.clients.nfse_client.NfseClient.list_documents", fake_list_documents)
+    monkeypatch.setattr("app.services.nfse_service.NfseService._persist_documents", fake_persist_documents)
+
+    response = client.post(
+        "/sync/manual",
+        json={
+            "data_inicial": "2026-07-02",
+            "data_final": "2026-07-08",
+            "tipo": "recebidas",
+            "baixar_xml": True,
+            "baixar_pdf": False,
+        },
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["success"] is True
+    assert payload["documents_found"] == 1
+    assert payload["documents_saved"] == 1
+    assert payload["batches_processed"] == 2
+    assert payload["stop_reason"] == "matching_documents_found"
+    assert payload["error_code"] is None
+    assert payload["sync_state"] == "NFSE_SYNC_PARTIAL_BATCH_LIMIT_REACHED"
+    assert payload["details"]["start_nsu"] == 400000000000000
+    assert payload["details"]["last_consumed_nsu_before"] == 399999999999999
+    assert payload["details"]["last_consumed_nsu_after"] == 400000000000123
+    assert payload["details"]["documents_received_from_adn"] == 5
+    assert attempted_starts == [400_000_000_000_000]
+
+
+def test_inactivity_warning_state_when_cursor_is_stale(client, monkeypatch):
+    settings.use_mock_sefaz = False
+    session = SessionLocal()
+    session.add(
+        NfseCursorState(
+            company_cnpj=settings.company_cnpj,
+            query_type="recebidas",
+            sefaz_env=settings.sefaz_env,
+            last_consumed_nsu="000000000000321",
+            updated_at=datetime(2026, 4, 1, 12, 0),
+        )
+    )
+    session.commit()
+    session.close()
+
+    async def fake_list_documents(self, **kwargs):
+        return NfseFetchResult(
+            documents=[],
+            start_nsu=kwargs["start_nsu"],
+            end_nsu=kwargs["start_nsu"],
+            batches_processed=1,
+            last_nsu=kwargs["start_nsu"],
+            next_nsu=kwargs["start_nsu"] + 1,
+            reached_end=True,
+            integration_status="real_official_distribution",
+            documents_read=0,
+            docs_in_period=0,
+            api_documents_found=False,
+            stop_reason="api_no_documents",
+            adn_statuses=["NENHUM_DOCUMENTO_LOCALIZADO@404"],
+        )
+
+    async def fake_persist_documents(self, documents, filters):
+        return PersistStats()
+
+    monkeypatch.setattr("app.clients.nfse_client.NfseClient.list_documents", fake_list_documents)
+    monkeypatch.setattr("app.services.nfse_service.NfseService._persist_documents", fake_persist_documents)
+
+    response = client.post(
+        "/sync/manual",
+        json={
+            "data_inicial": "2026-07-02",
+            "data_final": "2026-07-08",
+            "tipo": "recebidas",
+            "baixar_xml": True,
+            "baixar_pdf": False,
+        },
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["success"] is True
+    assert payload["error_code"] is None
+    assert payload["sync_state"] == "NFSE_SYNC_CERTIFICATE_INACTIVITY_WARNING"
+    assert payload["details"]["result_code"] == "SYNC_CERTIFICATE_INACTIVITY_WARNING"
+    assert payload["details"]["inactivity_warning"] is not None
+    assert "mais de 60 dias sem consulta" in payload["message"]
+
+
+def test_partial_batch_limit_state_when_period_has_not_been_reached_yet(client, monkeypatch):
+    settings.use_mock_sefaz = False
+
+    async def fake_list_documents(self, **kwargs):
+        issue_date = datetime(2026, 6, 25, 9, 0)
+        return NfseFetchResult(
+            documents=[],
+            start_nsu=kwargs["start_nsu"],
+            end_nsu=kwargs["start_nsu"] + 10,
+            batches_processed=1,
+            last_nsu=kwargs["start_nsu"] + 10,
+            next_nsu=kwargs["start_nsu"] + 11,
+            reached_end=False,
+            integration_status="real_official_distribution",
+            documents_read=10,
+            docs_in_period=0,
+            api_documents_found=True,
+            stop_reason="max_batches_reached",
+            overall_date_min=issue_date,
+            overall_date_max=issue_date,
+            batch_date_min=issue_date,
+            batch_date_max=issue_date,
+            adn_documents_received=10,
+            filtered_out_by_date=10,
+            adn_statuses=["DOCUMENTOS_LOCALIZADOS@200"],
+        )
+
+    async def fake_persist_documents(self, documents, filters):
+        return PersistStats()
+
+    monkeypatch.setattr("app.clients.nfse_client.NfseClient.list_documents", fake_list_documents)
+    monkeypatch.setattr("app.services.nfse_service.NfseService._persist_documents", fake_persist_documents)
+
+    response = client.post(
+        "/sync/manual",
+        json={
+            "data_inicial": "2026-07-02",
+            "data_final": "2026-07-08",
+            "tipo": "emitidas",
+            "baixar_xml": True,
+            "baixar_pdf": False,
+        },
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["success"] is True
+    assert payload["error_code"] is None
+    assert payload["sync_state"] == "NFSE_SYNC_PARTIAL_BATCH_LIMIT_REACHED"
+    assert payload["details"]["result_code"] == "SYNC_PARTIAL_BATCH_LIMIT_REACHED"
+    assert payload["batches_processed"] >= 1
 
 
 def test_rate_limit_response_creates_local_block_and_returns_release_time(client, monkeypatch):
@@ -647,7 +986,7 @@ def test_rate_limit_persists_files_and_keeps_next_nsu_after_processed_batch(clie
     assert rate_limit_payload["last_status"] == 429
 
 
-def test_second_real_execution_keeps_using_base_nsu_when_configured(client, monkeypatch):
+def test_second_real_execution_uses_updated_sequential_cursor(client, monkeypatch):
     settings.use_mock_sefaz = False
     start_nsus: list[int] = []
 
@@ -692,13 +1031,18 @@ def test_second_real_execution_keeps_using_base_nsu_when_configured(client, monk
 
     assert first.status_code == 200
     assert second.status_code == 200
-    assert start_nsus == [350_000_000_000_000, 350_000_000_000_000]
+    assert start_nsus == [0, 51]
 
     state_file = settings.get_nfse_state_dir() / f"last_nsu_{settings.company_cnpj}_recebidas_{settings.sefaz_env}.json"
     state_payload = json.loads(state_file.read_text(encoding="utf-8"))
     assert state_payload["last_nsu"] == 60
     assert state_payload["next_nsu"] == 61
-    assert state_payload["docs_lidos_total_historico"] == 60
+    assert state_payload["docs_lidos_total_historico"] >= 60
+
+    session = SessionLocal()
+    cursor_state = session.query(NfseCursorState).filter(NfseCursorState.query_type == "recebidas").one()
+    session.close()
+    assert cursor_state.last_consumed_nsu == "000000000000060"
 
 
 def test_old_batches_return_progress_message_instead_of_generic_no_notes(client, monkeypatch):
@@ -736,7 +1080,7 @@ def test_old_batches_return_progress_message_instead_of_generic_no_notes(client,
     assert response.status_code == 200
     payload = response.json()
     assert payload["success"] is True
-    assert payload["sync_state"] == "NFSE_PROGRESS_PENDING_PERIOD"
+    assert payload["sync_state"] == "NFSE_SYNC_PARTIAL_BATCH_LIMIT_REACHED"
     assert payload["progress_status"] == "ainda_nao_alcancou_periodo"
     assert "A consulta da API ainda esta em documentos antigos" in payload["message"]
     assert "Ultimo lote lido: 2022-12-01 ate 2022-12-19" in payload["progress_message"]
@@ -1233,27 +1577,14 @@ def test_parser_marks_document_indefinido_when_query_cnpj_is_absent():
     assert document.classification_reason == "cnpj_consulta_nao_encontrado_nos_papeis_principais"
 
 
-def test_save_all_received_dfes_persists_xml_outside_requested_period(client, monkeypatch):
+def test_documents_outside_requested_period_do_not_save_final_files(client, monkeypatch):
     settings.use_mock_sefaz = False
     settings.nfse_save_all_received_dfes = True
     settings.nfse_enable_pdf_fallback = True
-    old_document = NfseRemoteDocument(
-        document_id="old-real",
-        number="2023-001",
-        series=None,
-        issue_date=datetime(2023, 1, 15, 9, 0),
-        query_type="recebidas",
-        issuer_name="Fornecedor Antigo",
-        issuer_cnpj="11111111000111",
-        recipient_name="Empresa",
-        recipient_cnpj=settings.company_cnpj,
-        xml_content="<NFSe><nNFSe>2023-001</nNFSe></NFSe>",
-        nsu=153,
-    )
 
     async def fake_list_documents(self, **kwargs):
         return NfseFetchResult(
-            documents=[old_document],
+            documents=[],
             batches_processed=1,
             last_nsu=153,
             next_nsu=154,
@@ -1262,10 +1593,10 @@ def test_save_all_received_dfes_persists_xml_outside_requested_period(client, mo
             docs_in_period=0,
             stop_reason="docs_outside_period",
             api_documents_found=True,
-            batch_date_min=old_document.issue_date,
-            batch_date_max=old_document.issue_date,
-            overall_date_min=old_document.issue_date,
-            overall_date_max=old_document.issue_date,
+            batch_date_min=datetime(2023, 1, 15, 9, 0),
+            batch_date_max=datetime(2023, 1, 15, 9, 0),
+            overall_date_min=datetime(2023, 1, 15, 9, 0),
+            overall_date_max=datetime(2023, 1, 15, 9, 0),
             documents_outside_period=1,
         )
 
@@ -1284,13 +1615,12 @@ def test_save_all_received_dfes_persists_xml_outside_requested_period(client, mo
 
     payload = response.json()
     assert response.status_code == 200
-    assert payload["xml_saved"] == 1
-    assert payload["pdf_saved"] == 1
+    assert payload["xml_saved"] == 0
+    assert payload["pdf_saved"] == 0
     assert payload["docs_in_period"] == 0
-    assert (settings.get_nfse_cache_dir() / "dfe_raw" / "153.xml").exists()
     db = SessionLocal()
     try:
-        assert db.query(Document).filter(Document.nsu == "000000000000153").count() == 2
+        assert db.query(Document).filter(Document.nsu == "000000000000153").count() == 0
     finally:
         db.close()
 

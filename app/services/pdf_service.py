@@ -61,7 +61,7 @@ class PdfService:
         self.parser = NfseXmlParser()
 
     async def resolve_pdf(self, client: NfseClient, document: NfseRemoteDocument) -> PdfResolution:
-        """Return a valid PDF, preferring official content and falling back to local generation."""
+        """Return a valid PDF, preferring embedded content and using local generation as the stable path."""
         if document.pdf_content:
             validation = validate_pdf_bytes(document.pdf_content)
             if validation.valid:
@@ -75,7 +75,8 @@ class PdfService:
                 )
             logger.warning("PDF embutido rejeitado. nsu=%s motivo=%s", document.nsu, validation.reason)
 
-        if document.access_key:
+        danfse_api_deprecated = settings.is_nfse_danfse_api_deprecated()
+        if document.access_key and not danfse_api_deprecated:
             try:
                 official_pdf = await client.download_pdf_by_access_key(document.access_key)
             except Exception as exc:
@@ -134,6 +135,11 @@ class PdfService:
                     validation.reason,
                     validation.size_bytes,
                 )
+        elif danfse_api_deprecated:
+            logger.info(
+                "DANFSe legado ignorado para NSU=%s. Local PDF generation from XML is the primary path.",
+                document.nsu,
+            )
 
         if not settings.nfse_enable_pdf_fallback:
             logger.warning("PDF unavailable for NSU=%s. No file will be created.", document.nsu)
@@ -165,19 +171,24 @@ class PdfService:
             return PdfResolution(content=None, used_fallback=False, source="none")
 
         logger.info(
-            "PDF fallback gerado e validado. nsu=%s paginas=%s texto=%s",
+            "PDF local gerado e validado. nsu=%s paginas=%s texto=%s modo_primario=%s",
             document.nsu,
             validation.page_count,
             validation.text_length,
+            danfse_api_deprecated,
         )
         return PdfResolution(
             content=fallback,
-            used_fallback=True,
+            used_fallback=not danfse_api_deprecated,
             warning=(
-                f"PDF oficial nao disponivel para a NFS-e {document.number}. "
-                "Foi gerado um DANFSe visual local a partir do XML oficial."
+                None
+                if danfse_api_deprecated
+                else (
+                    f"PDF oficial nao disponivel para a NFS-e {document.number}. "
+                    "Foi gerado um DANFSe visual local a partir do XML oficial."
+                )
             ),
-            source="fallback",
+            source="local_generation",
             strategy_code="C",
             strategy_label="C_GERACAO_LOCAL",
         )
@@ -456,6 +467,18 @@ def build_fallback_pdf(*, data: ParsedNfseXml, nsu: str | None = None) -> bytes:
             columns=2,
         )
         draw_key_value_grid(
+            "Ajustes IBS/CBS",
+            [
+                ("Finalidade NFS-e", data.fin_nfse),
+                ("Tipo debito", data.tp_nfse_debito),
+                ("Tipo credito", data.tp_nfse_credito),
+                ("Valor ajuste BC", data.valor_ajuste_bc),
+                ("Calc ajuste BC ISSQN", data.valor_calc_ajuste_bc_issqn),
+                ("Calc ajuste BC IBS/CBS", data.valor_calc_ajuste_bc_ibscbs),
+            ],
+            columns=2,
+        )
+        draw_key_value_grid(
             "Valores",
             [
                 ("Valor do servico", data.valor_servico),
@@ -473,8 +496,8 @@ def build_fallback_pdf(*, data: ParsedNfseXml, nsu: str | None = None) -> bytes:
 
     payload = buffer.getvalue()
     validate_generated_pdf_bytes(payload)
-    logger.info("PDF salvo: %s bytes - strategy=fallback_danfse", len(payload))
-    logger.info("PDF fallback gerado em memoria. bytes=%s xml=%s", len(payload), data.xml_path)
+    logger.info("PDF salvo: %s bytes - strategy=primary_local_generation", len(payload))
+    logger.info("PDF local gerado em memoria. bytes=%s xml=%s", len(payload), data.xml_path)
     return payload
 
 

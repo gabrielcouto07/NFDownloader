@@ -70,6 +70,8 @@ No modo real, o app usa o canal oficial nacional da NFS-e para contribuinte:
 
 - ambiente `producao`: `https://adn.nfse.gov.br/contribuintes`
 - ambiente `homologacao`: `https://adn.producaorestrita.nfse.gov.br/contribuintes`
+- DANFSe dedicado `producao`: `https://adn.nfse.gov.br/danfse`
+- DANFSe dedicado `homologacao`: `https://adn.producaorestrita.nfse.gov.br/danfse`
 
 Autenticacao aplicada:
 
@@ -143,6 +145,14 @@ Arquivos operacionais gravados automaticamente em `J:\TI\teste\FiscalDownloader\
 Regras atuais:
 
 - se houver `rate_limit` ativo, a UI desabilita o botao e o backend nao chama a API oficial
+
+## NFSe API Transition (July 2026)
+
+- a API legada de geracao DANFSe sera descontinuada a partir de `2026-07-15`
+- a geracao local de PDF a partir do XML oficial agora e o comportamento primario e esperado
+- o endpoint `/contribuintes` continua sendo usado para distribuicao sequencial por NSU; a descontinuacao afeta o fluxo legado de DANFSe/PDF, nao a distribuicao
+- os campos de CNPJ passaram a ser tratados como `string` em todo o sistema, preservando zeros a esquerda e futuros caracteres alfanumericos
+- o parser local suporta os novos campos de IBS/CBS e ajustes da Nota Tecnica 009, mantendo compatibilidade com o layout anterior
 - se houver lock ativo, outro usuario recebe mensagem de execucao em andamento e nao dispara nova consulta
 - depois de cada lote HTTP 200, o `next_nsu` e salvo imediatamente
 - o app tambem grava `sync_progress_<cnpj>_<tipo>_<ambiente>.json` com o ultimo intervalo de datas lido

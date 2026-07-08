@@ -8,6 +8,7 @@ from io import BytesIO as _StdBytesIO
 import pytest
 
 from app.clients.nfse_client import NfseRemoteDocument
+from app.config import settings
 from app.services.nfse_parser import NfseXmlParser, ParsedNfseXml
 from app.services.pdf_service import PdfService, build_fallback_pdf, validate_generated_pdf_bytes, validate_pdf_bytes
 
@@ -181,3 +182,114 @@ def test_nfse_parser_does_not_copy_first_cnpj_to_all_roles():
     assert parsed.cnpj_prestador == "11111111000111"
     assert parsed.cnpj_tomador == "22222222000122"
     assert parsed.cnpj_intermediario is None
+
+
+def test_nfse_parser_supports_nt009_string_cnpj_and_adjustment_groups():
+    xml = """
+    <NFSe>
+      <infNFSe>
+        <nNFSe>9001</nNFSe>
+        <dhEmi>2026-07-08T09:00:00</dhEmi>
+        <prest><CNPJ>00AB110001ZZ</CNPJ><xNome>Prestador NT009</xNome></prest>
+        <toma><CNPJ>00CD220001YY</CNPJ><xNome>Tomador NT009</xNome></toma>
+        <interm><CNPJ>00EF330001XX</CNPJ><xNome>Intermediario NT009</xNome></interm>
+        <gIBSCBSAjuste>
+          <finNFSe>1</finNFSe>
+          <tpNFSeDebito>2</tpNFSeDebito>
+          <tpNFSeCredito>3</tpNFSeCredito>
+          <vAjusteBC>15.50</vAjusteBC>
+          <vCalcAjusteBCISSQN>5.10</vCalcAjusteBCISSQN>
+          <vCalcAjusteBCIBSCBS>7.90</vCalcAjusteBCIBSCBS>
+        </gIBSCBSAjuste>
+      </infNFSe>
+    </NFSe>
+    """
+
+    parsed = NfseXmlParser().parse(xml)
+
+    assert parsed.cnpj_prestador == "00AB110001ZZ"
+    assert parsed.cnpj_tomador == "00CD220001YY"
+    assert parsed.cnpj_intermediario == "00EF330001XX"
+    assert parsed.fin_nfse == "1"
+    assert parsed.tp_nfse_debito == "2"
+    assert parsed.tp_nfse_credito == "3"
+    assert parsed.valor_ajuste_bc == "15.50"
+    assert parsed.valor_calc_ajuste_bc_issqn == "5.10"
+    assert parsed.valor_calc_ajuste_bc_ibscbs == "7.90"
+    assert parsed.layout_version == "NT009"
+
+
+def test_nfse_parser_keeps_legacy_adjustment_fields_with_deprecation_log(monkeypatch):
+    xml = """
+    <NFSe>
+      <infNFSe>
+        <nNFSe>9002</nNFSe>
+        <prest><CNPJ>00112233000144</CNPJ><xNome>Prestador Antigo</xNome></prest>
+        <toma><CNPJ>00556677000188</CNPJ><xNome>Tomador Antigo</xNome></toma>
+        <vDedRed>22.00</vDedRed>
+        <gReeRepRes><vReeRepRes>11.00</vReeRepRes><vCalcReeRepRes>2.75</vCalcReeRepRes></gReeRepRes>
+        <vCalcDR>3.50</vCalcDR>
+      </infNFSe>
+    </NFSe>
+    """
+
+    warning_messages: list[str] = []
+
+    def capture_warning(message, *args, **kwargs):
+        if args:
+            message = message % args
+        warning_messages.append(str(message))
+
+    monkeypatch.setattr("app.services.nfse_parser.logger.warning", capture_warning)
+    parsed = NfseXmlParser().parse(xml)
+
+    assert parsed.valor_ajuste_bc == "22.00"
+    assert parsed.valor_calc_ajuste_bc_issqn == "3.50"
+    assert parsed.valor_calc_ajuste_bc_ibscbs == "2.75"
+    assert parsed.layout_version == "LEGACY_COMPAT"
+    assert any("Layout legado NFSe detectado no XML" in message for message in warning_messages)
+
+
+async def test_pdf_service_skips_legacy_danfse_api_when_deprecated(monkeypatch):
+    original_flag = settings.nfse_danfse_api_deprecated
+    settings.nfse_danfse_api_deprecated = True
+    document = NfseRemoteDocument(
+        document_id="doc-nt009-local",
+        number="125",
+        series=None,
+        issue_date=datetime(2026, 7, 8, 9, 0),
+        query_type="recebidas",
+        issuer_name="Fornecedor Teste",
+        issuer_cnpj="00AB110001ZZ",
+        recipient_name="Empresa Tomadora",
+        recipient_cnpj="00CD220001YY",
+        access_key="ABC125",
+        xml_content="<NFSe><nNFSe>125</nNFSe><prest><CNPJ>00AB110001ZZ</CNPJ></prest><toma><CNPJ>00CD220001YY</CNPJ></toma></NFSe>",
+        pdf_content=None,
+        nsu=155,
+    )
+    calls = {"official_pdf": 0, "public_pdf": 0}
+
+    class DummyClient:
+        async def download_pdf_by_access_key(self, access_key):
+            calls["official_pdf"] += 1
+            return None
+
+        async def download_public_portal_pdf_by_access_key(self, access_key):
+            calls["public_pdf"] += 1
+            return None
+
+        async def download_xml_by_access_key(self, access_key):
+            return document.xml_content
+
+    try:
+        resolution = await PdfService().resolve_pdf(DummyClient(), document)
+    finally:
+        settings.nfse_danfse_api_deprecated = original_flag
+
+    assert resolution.content is not None
+    assert resolution.used_fallback is False
+    assert resolution.source == "local_generation"
+    assert resolution.strategy_label == "C_GERACAO_LOCAL"
+    assert calls["official_pdf"] == 0
+    assert calls["public_pdf"] == 0

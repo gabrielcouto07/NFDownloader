@@ -1,12 +1,13 @@
-"""Focused tests for smart NFS-e search behavior."""
+"""Focused tests for sequential NFS-e cursor behavior."""
 
 from __future__ import annotations
 
 from datetime import date, datetime
 from pathlib import Path
 
-from app.clients.nfse_client import NfseBatchScan, NfseClient, NfseNsuLookupResult, NfseRateLimitError, NfseRemoteDocument
+from app.clients.nfse_client import NfseBatchScan, NfseClient, NfseRateLimitError, NfseRemoteDocument
 from app.database import SessionLocal
+from app.models import NfseCursorState
 from app.schemas import SyncRequest
 from app.services.pdf_service import PdfResolution
 from app.services.nfse_service import NfseService
@@ -14,87 +15,77 @@ from app.services.storage_service import SaveOutcome
 from app.config import settings
 
 
-async def test_binary_search_converges_to_expected_nsu_range():
+def test_sequential_cursor_starts_from_zero_when_no_state_exists():
     settings.use_mock_sefaz = False
-    settings.nfse_search_mode = "smart"
-    settings.nfse_smart_search_max_calls = 15
 
-    client = NfseClient(use_mock=False)
-    threshold_nsu = 210_000
-    lookup_calls = {"mid": 0}
+    db = SessionLocal()
+    service = NfseService(db)
+    try:
+        start_nsu, source, persisted, cursor_state = service._resolve_sequential_start_nsu("recebidas")
+    finally:
+        db.close()
 
-    async def fake_get_dfe_by_nsu(nsu: int):
-        if nsu < 999_999_999_999_999:
-            lookup_calls["mid"] += 1
-        resolved_nsu = 320_000 if nsu >= 999_999_999_999_999 else nsu
-        issue_date = datetime(2026, 5, 30, 9, 0) if resolved_nsu < threshold_nsu else datetime(2026, 6, 2, 9, 0)
-        document = NfseRemoteDocument(
-            document_id=f"doc-{resolved_nsu}",
-            number=str(resolved_nsu),
-            series=None,
-            issue_date=issue_date,
+    assert start_nsu == 0
+    assert source == "database_cursor_default_zero"
+    assert persisted is None
+    assert cursor_state.last_consumed_nsu == "000000000000000"
+
+
+def test_legacy_json_state_is_migrated_into_database_cursor():
+    settings.use_mock_sefaz = False
+    db = SessionLocal()
+    service = NfseService(db)
+    try:
+        legacy_state = service.state_service.save_last_nsu(
+            company_cnpj=settings.company_cnpj,
             query_type="recebidas",
-            issuer_name="Fornecedor",
-            issuer_cnpj="11111111000111",
-            recipient_name="Empresa",
-            recipient_cnpj="12345678000195",
-            nsu=resolved_nsu,
+            environment=settings.sefaz_env,
+            last_nsu=321,
+            next_nsu=322,
+            last_batch_docs=10,
+            last_batch_min_date=datetime(2026, 6, 1, 9, 0),
+            last_batch_max_date=datetime(2026, 6, 2, 9, 0),
+            batches_processed=2,
+            documents_read=10,
+            documents_in_period=1,
+            stop_reason="batch_processed",
+            rate_limited=False,
         )
-        return NfseNsuLookupResult(requested_nsu=nsu, resolved_nsu=resolved_nsu, document=document)
-
-    client.get_dfe_by_nsu = fake_get_dfe_by_nsu  # type: ignore[method-assign]
-    start_nsu = await client.get_nsu_for_date(date(2026, 6, 1))
-
-    assert start_nsu < threshold_nsu
-    assert threshold_nsu - start_nsu <= 1500
-    assert lookup_calls["mid"] <= 15
-
-
-async def test_binary_search_failure_falls_back_to_sequential_mode():
-    settings.use_mock_sefaz = False
-    settings.nfse_search_mode = "smart"
-
-    db = SessionLocal()
-    service = NfseService(db)
-
-    service._resolve_start_nsu = lambda query_type: (12_345, "state", None)  # type: ignore[method-assign]
-
-    async def zero_search(_date_from: date):
-        return 0
-
-    service.client.get_nsu_for_date = zero_search  # type: ignore[method-assign]
-    try:
-        start_nsu, source, persisted = await service._resolve_search_start_nsu("recebidas", date_from=date(2026, 6, 1))
+        start_nsu, source, persisted, cursor_state = service._resolve_sequential_start_nsu("recebidas")
     finally:
         db.close()
 
-    assert start_nsu == 12_345
-    assert source == "state"
-    assert persisted is None
+    assert start_nsu == 322
+    assert source == "database_cursor"
+    assert persisted is not None
+    assert persisted.last_nsu == legacy_state.last_nsu
+    assert cursor_state.last_consumed_nsu == "000000000000321"
 
 
-async def test_base_nsu_env_has_priority_over_binary_search():
+def test_inactivity_warning_when_cursor_is_stale():
     settings.use_mock_sefaz = False
-    settings.nfse_search_mode = "smart"
-    original_base_nsu = settings.nfse_base_nsu
-    settings.nfse_base_nsu = "350000000000000"
 
     db = SessionLocal()
     service = NfseService(db)
-
-    async def fake_smart_search(_date_from: date):
-        return 410_000_000_000_000
-
-    service.client.get_nsu_for_date = fake_smart_search  # type: ignore[method-assign]
     try:
-        start_nsu, source, persisted = await service._resolve_search_start_nsu("recebidas", date_from=date(2026, 6, 1))
+        cursor_state = NfseCursorState(
+            company_cnpj=settings.company_cnpj,
+            query_type="recebidas",
+            sefaz_env=settings.sefaz_env,
+            last_consumed_nsu="000000000000999",
+            updated_at=datetime(2026, 4, 1, 12, 0),
+        )
+        warning = service._build_inactivity_warning(
+            cursor_state,
+            date_from=date(2026, 7, 2),
+            date_to=date(2026, 7, 8),
+        )
     finally:
-        settings.nfse_base_nsu = original_base_nsu
         db.close()
 
-    assert start_nsu == 410_000_000_000_000
-    assert source == "date_range_estimate"
-    assert persisted is None
+    assert warning is not None
+    assert "mais de 60 dias sem consulta" in warning
+    assert "ultimos 90 dias" in warning
 
 
 def test_stop_after_batches_past_period_limit_is_respected(monkeypatch):

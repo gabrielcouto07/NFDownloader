@@ -35,10 +35,16 @@ def test_health_check(client):
     assert data["sefaz_env"] == "homologacao"
     assert data["sefaz_tp_amb"] == "2"
     assert data["sefaz_endpoint"]
+    assert data["danfse_endpoint"]
+    assert data["danfse_hard_dependency"] is False
+    assert data["pdf_generation_mode"]
     assert data["storage_path"] == str(settings.get_storage_base_path())
     assert data["storage"]["required_folders_exist"] is True
     assert data["storage"]["writable"] is True
     assert data["storage_audit"]["clean"] is True
+    assert data["certificate_runtime"]["runtime_dir"]
+    assert data["certificate_runtime"]["cert_path"]
+    assert data["certificate_runtime"]["key_path"]
     assert data["logging"]["log_file"] == str(Path(settings.log_file))
     assert data["logging"]["log_writable"] is True
     assert data["safety"]["max_files_per_operation"] == 50
@@ -56,6 +62,7 @@ def test_startup_writes_log_file(client):
     startup_content = startup_log.read_text(encoding="utf-8")
     assert "Inicializando bootstrap da aplicacao" in content
     assert "Ambiente ativo=HOMOLOGACAO endpoint=" in content
+    assert "DANFSe legacy API scheduled for discontinuation on 2026-07-15" in content
     assert "cert_status=" in content
     assert "Servidor preparado em http://127.0.0.1:8001 [MOCK]" in content
     assert "[STARTUP] Verifying NFSE storage structure..." in startup_content

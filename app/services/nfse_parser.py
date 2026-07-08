@@ -8,7 +8,7 @@ from pathlib import Path
 
 from lxml import etree
 
-from app.utils import clean_cnpj
+from app.utils import clean_cnpj, logger
 
 
 @dataclass
@@ -47,6 +47,13 @@ class ParsedNfseXml:
     valor_liquido: str | None = None
     tributos_aproximados: str | None = None
     informacoes_complementares: str | None = None
+    fin_nfse: str | None = None
+    tp_nfse_debito: str | None = None
+    tp_nfse_credito: str | None = None
+    valor_ajuste_bc: str | None = None
+    valor_calc_ajuste_bc_issqn: str | None = None
+    valor_calc_ajuste_bc_ibscbs: str | None = None
+    layout_version: str | None = None
     qr_code_url: str | None = None
     xml_path: str | None = None
 
@@ -62,6 +69,24 @@ class NfseXmlParser:
 
     def parse(self, xml_content: str) -> ParsedNfseXml:
         root = etree.fromstring(xml_content.encode("utf-8"))
+        legacy_deduction = self._first_text(root, "vDedRed")
+        legacy_repartition = self._first_text(root, "gReeRepRes/vReeRepRes", "vReeRepRes")
+        legacy_calc_issqn = self._first_text(root, "vCalcDR")
+        legacy_calc_ibscbs = self._first_text(root, "gReeRepRes/vCalcReeRepRes", "vCalcReeRepRes")
+        legacy_layout_detected = any(
+            value
+            for value in (
+                legacy_deduction,
+                legacy_repartition,
+                legacy_calc_issqn,
+                legacy_calc_ibscbs,
+            )
+        )
+        if legacy_layout_detected:
+            logger.warning(
+                "Layout legado NFSe detectado no XML. Tags antigas de ajuste de base ainda foram recebidas e "
+                "serao mapeadas para os campos atuais da Nota Tecnica 009."
+            )
         data_emissao_raw = self._first_text(
             root,
             "infNFSe/dhEmi",
@@ -246,6 +271,23 @@ class NfseXmlParser:
                 "OutrasInformacoes",
                 "InformacoesAdicionais",
             ),
+            fin_nfse=self._first_text(root, "gIBSCBSAjuste/finNFSe", "finNFSe"),
+            tp_nfse_debito=self._first_text(root, "gIBSCBSAjuste/tpNFSeDebito", "tpNFSeDebito"),
+            tp_nfse_credito=self._first_text(root, "gIBSCBSAjuste/tpNFSeCredito", "tpNFSeCredito"),
+            valor_ajuste_bc=(
+                self._first_text(root, "vAjusteBC", "gAjusteBC/vAjusteBC", "gIBSCBSAjuste/vAjusteBC")
+                or legacy_deduction
+                or legacy_repartition
+            ),
+            valor_calc_ajuste_bc_issqn=(
+                self._first_text(root, "vCalcAjusteBCISSQN", "gIBSCBSAjuste/vCalcAjusteBCISSQN")
+                or legacy_calc_issqn
+            ),
+            valor_calc_ajuste_bc_ibscbs=(
+                self._first_text(root, "vCalcAjusteBCIBSCBS", "gIBSCBSAjuste/vCalcAjusteBCIBSCBS")
+                or legacy_calc_ibscbs
+            ),
+            layout_version="NT009" if not legacy_layout_detected else "LEGACY_COMPAT",
         )
 
     @staticmethod

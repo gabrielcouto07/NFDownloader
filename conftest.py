@@ -34,7 +34,7 @@ import pytest
 
 from app.config import settings
 from app.database import SessionLocal, init_db
-from app.models import AppState, Document, SyncLog
+from app.models import AppState, Document, NfseCursorState, SyncLog
 from app.services.storage_service import storage_manager
 from app.utils import setup_logging
 
@@ -59,8 +59,12 @@ def isolated_runtime():
     settings.log_file = str(TEST_LOG_FILE)
     settings.allow_admin_nsu_reset = False
     settings.real_nsu_retry_cooldown_minutes = 5
+    settings.nfse_real_start_nsu = ""
+    settings.nfse_base_nsu = "350000000000000"
+    settings.nfse_danfse_api_deprecated = False
 
     shutil.rmtree(TEST_STORAGE_ROOT, ignore_errors=True)
+    shutil.rmtree(settings.get_nfse_runtime_dir(), ignore_errors=True)
     settings.ensure_directories()
 
     storage_manager.base_dir = settings.get_storage_base_path()
@@ -79,6 +83,7 @@ def isolated_runtime():
     session = SessionLocal()
     session.query(Document).delete()
     session.query(AppState).delete()
+    session.query(NfseCursorState).delete()
     session.query(SyncLog).delete()
     session.commit()
     session.close()
@@ -89,6 +94,7 @@ def isolated_runtime():
         cleanup_session = SessionLocal()
         cleanup_session.query(Document).delete()
         cleanup_session.query(AppState).delete()
+        cleanup_session.query(NfseCursorState).delete()
         cleanup_session.query(SyncLog).delete()
         cleanup_session.commit()
         cleanup_session.close()

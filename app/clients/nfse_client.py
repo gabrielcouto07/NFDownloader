@@ -15,9 +15,12 @@ from datetime import date, datetime, time, timedelta, timezone
 from email.utils import parsedate_to_datetime
 import gzip
 import math
+import os
+from pathlib import Path
 import re
 import time as time_module
 from typing import Any, Callable
+from zoneinfo import ZoneInfo
 
 from lxml import etree
 import requests
@@ -31,9 +34,24 @@ from app.utils import clean_cnpj, db_now, logger
 class NfseClientError(RuntimeError):
     """Base error for NFS-e integration issues."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        error_code: str = "API_HTTP_ERROR",
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        self.error_code = error_code
+        self.details = details or {}
+        super().__init__(message)
+
 
 class NfseAuthenticationError(NfseClientError):
     """Raised when authentication or certificate access fails."""
+
+
+class NfseSslError(NfseAuthenticationError):
+    """Raised when the mutual TLS handshake or certificate files fail."""
 
 
 class NfseConfigurationError(NfseClientError):
@@ -55,7 +73,15 @@ class NfseRateLimitError(NfseClientError):
         self.blocked_until = blocked_until
         self.retry_after_seconds = retry_after_seconds
         self.retry_after_header = retry_after_header
-        super().__init__("A API oficial da NFS-e respondeu com limite temporario de consultas (429).")
+        super().__init__(
+            "A API oficial da NFS-e respondeu com limite temporario de consultas (429).",
+            error_code="RATE_LIMIT",
+            details={
+                "endpoint": endpoint,
+                "retry_after_seconds": retry_after_seconds,
+                "retry_after_header": retry_after_header,
+            },
+        )
 
 
 @dataclass
@@ -102,6 +128,8 @@ class NfseFetchResult:
     """Batch result returned by the client."""
 
     documents: list[NfseRemoteDocument]
+    start_nsu: int = 0
+    end_nsu: int = 0
     batches_processed: int = 0
     last_nsu: int = 0
     next_nsu: int = 0
@@ -120,6 +148,16 @@ class NfseFetchResult:
     overall_date_max: datetime | None = None
     documents_outside_period: int = 0
     matching_documents_found: int = 0
+    adn_documents_received: int = 0
+    filtered_out_by_direction: int = 0
+    filtered_out_by_date: int = 0
+    filtered_out_by_search: int = 0
+    adn_statuses: list[str] = field(default_factory=list)
+    search_attempts: list[dict[str, Any]] = field(default_factory=list)
+    search_warning_code: str | None = None
+    search_warning_message: str | None = None
+    state_last_nsu: int | None = None
+    state_next_nsu: int | None = None
 
 
 @dataclass
@@ -130,6 +168,10 @@ class NfseBatchScan:
     filtered_documents: list[NfseRemoteDocument]
     min_issue_date: datetime | None = None
     max_issue_date: datetime | None = None
+    adn_documents_received: int = 0
+    filtered_out_by_direction: int = 0
+    filtered_out_by_date: int = 0
+    filtered_out_by_search: int = 0
 
 
 @dataclass
@@ -158,6 +200,10 @@ class NfseNsuLookupResult:
 class NfseClient:
     """Fetch NFS-e documents from mock data or the official national APIs."""
 
+    ABUSE_BLOCK_SECONDS = 3600
+    MIN_BATCH_PAUSE_MS = 1200
+    SEARCH_EXPANSION_OFFSETS = (-50_000, 50_000, -250_000, 250_000)
+    SEARCH_CONTINUATION_MAX_ATTEMPTS = 2
     YEAR_BASE_NSU_HINTS = {
         2026: 350_000_000_000_000,
         2025: 200_000_000_000_000,
@@ -192,14 +238,17 @@ class NfseClient:
         self.use_mock = settings.use_mock_sefaz if use_mock is None else use_mock
         self.environment = environment or settings.sefaz_env
         self.company_cnpj = clean_cnpj(company_cnpj or settings.company_cnpj or "12345678000195")
-        configured_base = (getattr(settings, "nfse_api_base_url", "") or "").strip().rstrip("/")
-        self.api_base_url = configured_base or self.OFFICIAL_BASE_URLS[self.environment]
-        self.danfse_base_url = self.DANFSE_BASE_URLS[self.environment]
+        self.api_base_url = settings.get_nfse_distribution_base_url(self.environment)
+        self.danfse_base_url = settings.get_nfse_danfse_base_url(self.environment)
         self.sefin_base_url = self.SEFIN_BASE_URLS[self.environment]
         self.api_token = (getattr(settings, "nfse_api_token", "") or "").strip()
         self.pdf_official_url_template = (getattr(settings, "nfse_pdf_official_url_template", "") or "").strip()
         self.timeout_seconds = int(getattr(settings, "nfse_api_timeout_seconds", 30) or 30)
         self.max_batches = max(1, int(getattr(settings, "nfse_real_max_batches", 25) or 25))
+        self.manual_search_min_batches = max(
+            1,
+            int(getattr(settings, "nfse_manual_search_min_batches", 100) or 100),
+        )
         self.max_docs_per_run = max(1, int(getattr(settings, "nfse_real_max_docs_per_run", 5) or 5))
         self.max_empty_filter_batches = max(
             1,
@@ -209,7 +258,11 @@ class NfseClient:
             1,
             int(getattr(settings, "nfse_real_stop_after_batches_past_period", 3) or 3),
         )
-        self.batch_pause_ms = max(0, int(getattr(settings, "nfse_real_batch_pause_ms", 0) or 0))
+        configured_batch_pause_ms = max(0, int(getattr(settings, "nfse_real_batch_pause_ms", 0) or 0))
+        if self.use_mock or os.getenv("NFE_DOWNLOADER_TESTING", "").lower() == "1":
+            self.batch_pause_ms = configured_batch_pause_ms
+        else:
+            self.batch_pause_ms = max(self.MIN_BATCH_PAUSE_MS, configured_batch_pause_ms)
         self.default_start_nsu = settings.get_nfse_base_nsu()
         self.stop_after_first_match = bool(getattr(settings, "nfse_stop_after_first_match", False))
         self.search_mode = str(getattr(settings, "nfse_search_mode", "smart") or "smart").strip().lower()
@@ -218,10 +271,7 @@ class NfseClient:
             1,
             int(getattr(settings, "nfse_rate_limit_default_seconds", 600) or 600),
         )
-        self.max_auto_retry_after_seconds = max(
-            0,
-            int(getattr(settings, "nfse_rate_limit_max_auto_retry_seconds", 5) or 5),
-        )
+        self.max_auto_retry_after_seconds = 0
         self.transient_retry_attempts = max(1, int(getattr(settings, "nfse_transient_retry_attempts", 2) or 2))
         self.transient_retry_base_seconds = max(
             1,
@@ -261,6 +311,8 @@ class NfseClient:
             )
             return NfseFetchResult(
                 documents=mock_documents,
+                start_nsu=0,
+                end_nsu=0,
                 batches_processed=1,
                 integration_status="mock",
                 documents_read=len(mock_documents),
@@ -271,6 +323,7 @@ class NfseClient:
                 overall_date_min=min((doc.issue_date for doc in mock_documents), default=None),
                 overall_date_max=max((doc.issue_date for doc in mock_documents), default=None),
                 matching_documents_found=len(mock_documents),
+                adn_documents_received=len(mock_documents),
             )
 
         return await self._list_documents_from_real_adapter(
@@ -395,75 +448,80 @@ class NfseClient:
             )
             return None
 
-        with self.cert_handler.temporary_cert_tuple() as cert_tuple:
-            for url in tested_urls:
-                logger.info("Tentando estrategia A de PDF oficial. chave=%s endpoint_testado=%s", access_key, url)
-                try:
-                    response = self._perform_get_request(
-                        session=None,
-                        url=url,
-                        params=None,
-                        cert_tuple=cert_tuple,
-                        operation_label="download_pdf_nfse",
-                        request_error_message="Falha ao consultar o PDF oficial da NFS-e.",
-                        headers=self._build_pdf_headers(),
-                    )
-                except NfseRateLimitError:
-                    raise
-                except NfseAuthenticationError:
-                    raise
-                except NfseClientError as exc:
-                    logger.warning("Falha ao consultar endpoint candidato de PDF oficial. endpoint=%s erro=%s", url, exc)
-                    continue
+        try:
+            with self.cert_handler.temporary_cert_tuple() as cert_tuple:
+                for url in tested_urls:
+                    logger.info("Tentando estrategia A de PDF oficial. chave=%s endpoint_testado=%s", access_key, url)
+                    try:
+                        response = self._perform_get_request(
+                            session=None,
+                            url=url,
+                            params=None,
+                            cert_tuple=cert_tuple,
+                            operation_label="download_pdf_nfse",
+                            request_error_message="Falha ao consultar o PDF oficial da NFS-e.",
+                            headers=self._build_pdf_headers(),
+                        )
+                    except NfseRateLimitError:
+                        raise
+                    except NfseAuthenticationError:
+                        raise
+                    except NfseClientError as exc:
+                        logger.warning("Falha ao consultar endpoint candidato de PDF oficial. endpoint=%s erro=%s", url, exc)
+                        continue
 
-                content_type = (response.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
-                payload = response.content or b""
-                logger.info(
-                    "Resposta de PDF oficial recebida. access_key=%s url=%s status=%s content_type=%s",
-                    access_key,
-                    url,
-                    response.status_code,
-                    content_type or "ausente",
-                )
-
-                if response.status_code == 404:
-                    logger.warning(
-                        "DANFSe not found at official endpoint for access_key=%s. Document may not be registered on the national portal yet.",
+                    content_type = (response.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+                    payload = response.content or b""
+                    logger.info(
+                        "Resposta de PDF oficial recebida. access_key=%s url=%s status=%s content_type=%s",
                         access_key,
-                    )
-                    continue
-                if response.status_code in {401, 403, 496}:
-                    logger.warning(
-                        "mTLS certificate rejected or not authorized for access_key=%s. Check certificate validity and CNPJ binding.",
-                        access_key,
-                    )
-                    continue
-                if response.status_code >= 400:
-                    logger.warning(
-                        "Endpoint candidato de PDF oficial respondeu erro HTTP. endpoint=%s status=%s",
                         url,
                         response.status_code,
-                    )
-                    continue
-
-                if response.status_code == 200 and content_type != "application/pdf":
-                    logger.warning(
-                        "Unexpected Content-Type=%s for access_key=%s. First 200 bytes: %s",
                         content_type or "ausente",
-                        access_key,
-                        payload[:200],
                     )
-                    continue
 
-                if not payload.startswith(b"%PDF"):
-                    logger.warning(
-                        "Endpoint candidato de PDF oficial respondeu sem PDF binario. endpoint=%s content_type=%s",
-                        url,
-                        content_type,
-                    )
-                    continue
+                    if response.status_code == 404:
+                        logger.warning(
+                            "DANFSe not found at official endpoint for access_key=%s. Document may not be registered on the national portal yet.",
+                            access_key,
+                        )
+                        continue
+                    if response.status_code in {401, 403, 496}:
+                        logger.warning(
+                            "mTLS certificate rejected or not authorized for access_key=%s. Check certificate validity and CNPJ binding.",
+                            access_key,
+                        )
+                        continue
+                    if response.status_code >= 400:
+                        logger.warning(
+                            "Endpoint candidato de PDF oficial respondeu erro HTTP. endpoint=%s status=%s",
+                            url,
+                            response.status_code,
+                        )
+                        continue
 
-                return payload
+                    if response.status_code == 200 and content_type != "application/pdf":
+                        logger.warning(
+                            "Unexpected Content-Type=%s for access_key=%s. First 200 bytes: %s",
+                            content_type or "ausente",
+                            access_key,
+                            payload[:200],
+                        )
+                        continue
+
+                    if not payload.startswith(b"%PDF"):
+                        logger.warning(
+                            "Endpoint candidato de PDF oficial respondeu sem PDF binario. endpoint=%s content_type=%s",
+                            url,
+                            content_type,
+                        )
+                        continue
+
+                    return payload
+        except RuntimeError as exc:
+            if isinstance(exc, NfseClientError):
+                raise
+            raise self._build_runtime_certificate_error(exc, operation_label="download_pdf_nfse") from exc
 
         logger.warning(
             "Nenhum endpoint candidato da estrategia A retornou DANFSe oficial para a chave %s. "
@@ -483,16 +541,21 @@ class NfseClient:
         params = {"cnpjConsulta": self.company_cnpj}
         logger.info("Consulta direta por NSU preparada. endpoint=%s nsu=%s", url, nsu)
 
-        with self.cert_handler.temporary_cert_tuple() as cert_tuple:
-            response = self._perform_get_request(
-                session=None,
-                url=url,
-                params=params,
-                cert_tuple=cert_tuple,
-                operation_label="consulta_dfe_por_nsu",
-                request_error_message="Falha ao consultar o DF-e por NSU.",
-                headers=self._build_headers(),
-            )
+        try:
+            with self.cert_handler.temporary_cert_tuple() as cert_tuple:
+                response = self._perform_get_request(
+                    session=None,
+                    url=url,
+                    params=params,
+                    cert_tuple=cert_tuple,
+                    operation_label="consulta_dfe_por_nsu",
+                    request_error_message="Falha ao consultar o DF-e por NSU.",
+                    headers=self._build_headers(),
+                )
+        except RuntimeError as exc:
+            if isinstance(exc, NfseClientError):
+                raise
+            raise self._build_runtime_certificate_error(exc, operation_label="consulta_dfe_por_nsu") from exc
 
         if response.status_code == 404:
             return None
@@ -521,9 +584,10 @@ class NfseClient:
 
     def _build_official_pdf_candidate_urls(self, access_key: str) -> list[str]:
         """Build the explicit candidate URLs tested for strategy A."""
-        if self.environment == "producao":
-            return [f"https://adn.nfse.gov.br/danfse/DANFSE/{access_key}"]
-        return [f"https://adn.producaorestrita.nfse.gov.br/danfse/DANFSE/{access_key}"]
+        configured_template = self.pdf_official_url_template.strip()
+        if configured_template:
+            return [configured_template.format(access_key=access_key)]
+        return [f"{self.danfse_base_url}/DANFSE/{access_key}"]
 
     @staticmethod
     def _extract_single_dfe_item(payload: dict[str, Any]) -> dict[str, Any] | None:
@@ -562,19 +626,251 @@ class NfseClient:
         if not validation["ok"]:
             raise NfseAuthenticationError(validation["message"])
 
-        effective_start_nsu = self.default_start_nsu if start_nsu is None else max(0, start_nsu)
-        effective_max_batches = max(1, max_batches or self.max_batches)
+        effective_start_nsu = max(0, int(start_nsu or 0))
+        if max_batches is None:
+            effective_max_batches = max(1, self.max_batches, self.manual_search_min_batches)
+        else:
+            effective_max_batches = max(1, int(max_batches))
+        search_attempts: list[dict[str, Any]] = []
+        search_plan: list[tuple[int, str]] = [(effective_start_nsu, "requested_start_nsu")]
+        estimated_start_nsu = 0
 
-        return await asyncio.to_thread(
-            self._fetch_distribution_batches_sync,
-            query_type,
-            date_from,
-            date_to,
-            search_text,
-            effective_start_nsu,
-            effective_max_batches,
-            progress_callback,
+        if self.search_mode == "smart":
+            try:
+                estimated_start_nsu = max(0, int(await self.get_nsu_for_date(date_from)))
+            except NfseClientError:
+                raise
+            except Exception as exc:
+                logger.warning(
+                    "Falha ao estimar NSU inicial para o periodo %s..%s. Erro=%s",
+                    date_from,
+                    date_to,
+                    exc,
+                    exc_info=True,
+                )
+                estimated_start_nsu = 0
+
+            self._append_search_start(
+                search_plan,
+                start_nsu=estimated_start_nsu,
+                reason="date_estimate",
+            )
+
+            anchor_nsu = estimated_start_nsu or effective_start_nsu or self._resolve_base_nsu_for_year(date_from.year)
+            for offset in self.SEARCH_EXPANSION_OFFSETS:
+                self._append_search_start(
+                    search_plan,
+                    start_nsu=max(0, anchor_nsu + offset),
+                    reason=f"search_expansion_{offset:+d}",
+                )
+
+        primary_result: NfseFetchResult | None = None
+        chosen_result: NfseFetchResult | None = None
+
+        continuation_attempts_added = 0
+
+        for attempt_number, (attempt_start_nsu, attempt_reason) in enumerate(search_plan, start=1):
+            if attempt_number > 1 and primary_result is not None and not self._should_expand_search(
+                primary_result=primary_result,
+                chosen_result=chosen_result or primary_result,
+            ):
+                break
+
+            logger.info(
+                "Tentativa ADN %s preparada. tipo=%s periodo=%s..%s start_nsu=%s origem=%s max_batches=%s",
+                attempt_number,
+                query_type,
+                date_from,
+                date_to,
+                attempt_start_nsu,
+                attempt_reason,
+                effective_max_batches,
+            )
+
+            result = await asyncio.to_thread(
+                self._fetch_distribution_batches_sync,
+                query_type,
+                date_from,
+                date_to,
+                search_text,
+                attempt_start_nsu,
+                effective_max_batches,
+                progress_callback if attempt_number == 1 else None,
+            )
+            result.search_attempts = []
+
+            attempt_payload = {
+                "attempt": attempt_number,
+                "reason": attempt_reason,
+                "query_type": query_type,
+                "date_from": date_from.isoformat(),
+                "date_to": date_to.isoformat(),
+                "start_nsu": attempt_start_nsu,
+                "end_nsu": result.end_nsu or result.last_nsu,
+                "next_nsu": result.next_nsu,
+                "batches_processed": result.batches_processed,
+                "stop_reason": result.stop_reason,
+                "reached_end": result.reached_end,
+                "api_documents_found": result.api_documents_found,
+                "documents_received_from_adn": result.adn_documents_received,
+                "documents_read": result.documents_read,
+                "docs_in_period": result.docs_in_period,
+                "filtered_out_by_direction": result.filtered_out_by_direction,
+                "filtered_out_by_date": result.filtered_out_by_date,
+                "filtered_out_by_search": result.filtered_out_by_search,
+                "batch_date_min": result.overall_date_min.isoformat() if result.overall_date_min else None,
+                "batch_date_max": result.overall_date_max.isoformat() if result.overall_date_max else None,
+                "adn_statuses": list(result.adn_statuses),
+            }
+            search_attempts.append(attempt_payload)
+
+            if (
+                result.docs_in_period == 0
+                and result.api_documents_found
+                and result.overall_date_max is not None
+                and result.overall_date_max.date() < date_from
+                and continuation_attempts_added < self.SEARCH_CONTINUATION_MAX_ATTEMPTS
+            ):
+                continuation_attempts_added += 1
+                search_plan.insert(
+                    attempt_number,
+                    (
+                        int(result.next_nsu or (result.last_nsu + 1)),
+                        f"period_not_reached_continuation_{continuation_attempts_added}",
+                    ),
+                )
+
+            logger.info(
+                "Tentativa ADN %s concluida. origem=%s start_nsu=%s end_nsu=%s batches=%s stop_reason=%s "
+                "reached_end=%s api_docs=%s docs_periodo=%s statuses=%s",
+                attempt_number,
+                attempt_reason,
+                attempt_start_nsu,
+                result.end_nsu or result.last_nsu,
+                result.batches_processed,
+                result.stop_reason,
+                result.reached_end,
+                result.api_documents_found,
+                result.docs_in_period,
+                result.adn_statuses,
+            )
+
+            if primary_result is None:
+                primary_result = result
+                chosen_result = result
+            elif chosen_result is None or self._is_better_search_result(result, chosen_result):
+                chosen_result = result
+
+            if result.docs_in_period > 0:
+                chosen_result = result
+                break
+
+        final_result = chosen_result or primary_result
+        if final_result is None:
+            final_result = NfseFetchResult(documents=[], start_nsu=effective_start_nsu, next_nsu=effective_start_nsu)
+
+        final_result.search_attempts = search_attempts
+        final_result.state_last_nsu = final_result.last_nsu
+        final_result.state_next_nsu = final_result.next_nsu
+
+        if primary_result is not None and primary_result.last_nsu > final_result.last_nsu:
+            primary_cursor_was_stale = (
+                primary_result.stop_reason == "api_no_documents"
+                and not primary_result.api_documents_found
+                and final_result.api_documents_found
+            )
+            if not primary_cursor_was_stale:
+                final_result.state_last_nsu = primary_result.last_nsu
+                final_result.state_next_nsu = primary_result.next_nsu
+
+        warning_code, warning_message = self._resolve_search_warning(
+            attempts=search_attempts,
+            final_result=final_result,
         )
+        final_result.search_warning_code = warning_code
+        final_result.search_warning_message = warning_message
+        return final_result
+
+    @staticmethod
+    def _append_search_start(search_plan: list[tuple[int, str]], *, start_nsu: int, reason: str) -> None:
+        candidate = max(0, int(start_nsu))
+        for planned_nsu, _ in search_plan:
+            if planned_nsu == candidate:
+                return
+        search_plan.append((candidate, reason))
+
+    @staticmethod
+    def _is_better_search_result(candidate: NfseFetchResult, current: NfseFetchResult) -> bool:
+        candidate_score = (
+            1 if candidate.docs_in_period > 0 else 0,
+            candidate.docs_in_period,
+            1 if candidate.api_documents_found else 0,
+            candidate.documents_read,
+            1 if candidate.reached_end else 0,
+            candidate.batches_processed,
+        )
+        current_score = (
+            1 if current.docs_in_period > 0 else 0,
+            current.docs_in_period,
+            1 if current.api_documents_found else 0,
+            current.documents_read,
+            1 if current.reached_end else 0,
+            current.batches_processed,
+        )
+        return candidate_score > current_score
+
+    @staticmethod
+    def _should_expand_search(*, primary_result: NfseFetchResult, chosen_result: NfseFetchResult) -> bool:
+        if chosen_result.docs_in_period > 0:
+            return False
+        if primary_result.stop_reason in {"max_empty_filter_batches_reached", "period_surpassed"}:
+            return True
+        if primary_result.stop_reason == "api_no_documents" and not primary_result.api_documents_found:
+            return True
+        if chosen_result.api_documents_found and chosen_result.docs_in_period == 0:
+            return True
+        return False
+
+    @staticmethod
+    def _resolve_search_warning(
+        *,
+        attempts: list[dict[str, Any]],
+        final_result: NfseFetchResult,
+    ) -> tuple[str | None, str | None]:
+        if final_result.docs_in_period > 0 or not attempts:
+            return None, None
+
+        attempts_with_api_docs = [attempt for attempt in attempts if attempt.get("api_documents_found")]
+        primary_attempt = attempts[0]
+
+        if not attempts_with_api_docs and all(attempt.get("stop_reason") == "api_no_documents" for attempt in attempts):
+            return None, None
+
+        if (
+            primary_attempt.get("stop_reason") == "api_no_documents"
+            and int(primary_attempt.get("batches_processed") or 0) <= 1
+            and attempts_with_api_docs
+        ):
+            return (
+                "NSU_ESTIMATION_MISS",
+                "A primeira janela de NSU nao encontrou documentos, mas tentativas adicionais localizaram lotes fora da janela filtrada. "
+                "O ponto inicial estimado para a busca provavelmente estava deslocado.",
+            )
+
+        if any(attempt.get("stop_reason") in {"max_empty_filter_batches_reached", "period_surpassed"} for attempt in attempts):
+            return (
+                "EARLY_STOP_CONDITION",
+                "A busca expandiu a janela de NSU, mas uma condicao de parada encerrou a varredura antes de confirmar a ausencia de documentos no periodo solicitado.",
+            )
+
+        if attempts_with_api_docs:
+            return (
+                "SEARCH_WINDOW_TOO_NARROW",
+                "A ADN retornou documentos em tentativas vizinhas, mas nenhum lote expandido confirmou documentos dentro da janela solicitada. "
+                "A busca provavelmente ainda precisa de uma janela de NSU mais ampla.",
+            )
+
+        return None, None
 
     def _fetch_distribution_batches_sync(
         self,
@@ -604,11 +900,16 @@ class NfseClient:
         documents_outside_period = 0
         matching_documents_found = 0
         batches_past_period = 0
+        documents_received_from_adn = 0
+        filtered_out_by_direction = 0
+        filtered_out_by_date = 0
+        filtered_out_by_search = 0
+        adn_statuses: list[str] = []
 
         logger.info(
             "Consulta real ADN preparada. endpoint=%s autenticacao=mTLS-ICP-Brasil tipo=%s periodo=%s..%s "
             "cnpjConsulta=%s start_nsu=%s max_batches=%s max_docs_per_run=%s max_empty_filter_batches=%s "
-            "stop_after_first_match=%s",
+            "stop_after_first_match=%s estrategia_tipo=post_filter_por_papel_xml request_direction_param=%s",
             self.api_base_url,
             query_type,
             date_from,
@@ -619,170 +920,172 @@ class NfseClient:
             self.max_docs_per_run,
             self.max_empty_filter_batches,
             self.stop_after_first_match,
+            False,
         )
 
-        with self.cert_handler.temporary_cert_tuple() as cert_tuple:
-            session = requests.Session()
-            session.headers.update(self._build_headers())
+        try:
+            with self.cert_handler.temporary_cert_tuple() as cert_tuple:
+                session = requests.Session()
+                session.headers.update(self._build_headers())
 
-            for _ in range(max_batches):
-                batches_processed += 1
-                payload = self._request_distribution_batch(session, cert_tuple, next_nsu)
-                status = payload.get("StatusProcessamento")
-                alerts = self._normalize_messages(payload.get("Alertas"))
-                errors = self._normalize_messages(payload.get("Erros"))
-                warnings.extend(alerts)
+                for _ in range(max_batches):
+                    batches_processed += 1
+                    payload = self._request_distribution_batch(session, cert_tuple, next_nsu)
+                    status = payload.get("StatusProcessamento")
+                    http_status = int(payload.get("_http_status") or 0)
+                    alerts = self._normalize_messages(payload.get("Alertas"))
+                    errors = self._normalize_messages(payload.get("Erros"))
+                    warnings.extend(alerts)
+                    adn_statuses.append(f"{status or 'SEM_STATUS'}@{http_status or 'NA'}")
 
-                if status == "REJEICAO":
-                    details = " | ".join(errors or alerts) or "A API de distribuicao retornou rejeicao."
-                    raise NfseClientError(details)
+                    if status == "REJEICAO":
+                        details = " | ".join(errors or alerts) or "A API de distribuicao retornou rejeicao."
+                        raise NfseClientError(details)
 
-                batch_documents = payload.get("LoteDFe") or []
-                if status == "NENHUM_DOCUMENTO_LOCALIZADO" or not batch_documents:
-                    reached_end = True
-                    stop_reason = "api_no_documents"
-                    logger.info(
-                        "Nenhum documento encontrado na distribuicao NFS-e. status=%s nsu=%s lotes_tentados=%s",
-                        status,
-                        next_nsu,
-                        batches_processed,
+                    batch_documents = payload.get("LoteDFe") or []
+                    if status == "NENHUM_DOCUMENTO_LOCALIZADO" or not batch_documents:
+                        reached_end = True
+                        stop_reason = "api_no_documents"
+                        logger.info(
+                            "Nenhum documento encontrado na distribuicao NFS-e. status=%s http_status=%s nsu=%s lotes_tentados=%s",
+                            status,
+                            http_status or "NA",
+                            next_nsu,
+                            batches_processed,
+                        )
+                        break
+
+                    batch_scan = self._scan_distribution_batch(
+                        batch_documents=batch_documents,
+                        expected_query_type=query_type,
+                        date_from=date_from,
+                        date_to=date_to,
+                        search_text=search_text,
+                        warnings=warnings,
                     )
-                    break
+                    batch_total = len(batch_scan.all_documents)
+                    batch_filtered = list(batch_scan.filtered_documents)
+                    api_documents_found = api_documents_found or bool(batch_total)
+                    documents_read += batch_total
+                    documents_received_from_adn += batch_scan.adn_documents_received
+                    filtered_out_by_direction += batch_scan.filtered_out_by_direction
+                    filtered_out_by_date += batch_scan.filtered_out_by_date
+                    filtered_out_by_search += batch_scan.filtered_out_by_search
+                    documents_outside_period += batch_scan.filtered_out_by_date
+                    latest_batch_min = batch_scan.min_issue_date
+                    latest_batch_max = batch_scan.max_issue_date
+                    overall_date_min = self._merge_min_datetime(overall_date_min, batch_scan.min_issue_date)
+                    overall_date_max = self._merge_max_datetime(overall_date_max, batch_scan.max_issue_date)
 
-                batch_scan = self._scan_distribution_batch(
-                    batch_documents=batch_documents,
-                    expected_query_type=query_type,
-                    date_from=date_from,
-                    date_to=date_to,
-                    search_text=search_text,
-                    warnings=warnings,
-                )
-                batch_total = len(batch_scan.all_documents)
-                batch_filtered = list(batch_scan.filtered_documents)
-                batch_outside_period = max(0, batch_total - len(batch_filtered))
-                api_documents_found = api_documents_found or bool(batch_total)
-                documents_read += batch_total
-                documents_outside_period += batch_outside_period
-                latest_batch_min = batch_scan.min_issue_date
-                latest_batch_max = batch_scan.max_issue_date
-                overall_date_min = self._merge_min_datetime(overall_date_min, batch_scan.min_issue_date)
-                overall_date_max = self._merge_max_datetime(overall_date_max, batch_scan.max_issue_date)
-
-                save_all_current_batch = (
-                    bool(getattr(settings, "nfse_save_all_received_dfes", True))
-                    and max_batches <= 1
-                    and not self.stop_after_first_match
-                )
-                persist_candidates = (
-                    [
-                        document
-                        for document in batch_scan.all_documents
-                        if document.query_type in {"recebidas", "emitidas"}
-                    ]
-                    if save_all_current_batch
-                    else batch_filtered
-                )
-
-                if batch_filtered:
-                    matching_documents_found += len(batch_filtered)
-                    if self.stop_after_first_match:
-                        collected_documents.extend(persist_candidates[:1])
-                        stop_reason = "first_match_found"
+                    if batch_filtered:
+                        matching_documents_found += len(batch_filtered)
+                        if self.stop_after_first_match:
+                            collected_documents.extend(batch_filtered[:1])
+                            stop_reason = "first_match_found"
+                        else:
+                            collected_documents.extend(batch_filtered)
+                            stop_reason = "matching_documents_found"
+                        empty_filter_batches = 0
                     else:
-                        collected_documents.extend(persist_candidates)
-                        stop_reason = "matching_documents_found"
-                    empty_filter_batches = 0
-                else:
-                    if persist_candidates:
-                        collected_documents.extend(persist_candidates)
+                        if batch_scan.max_issue_date and batch_scan.max_issue_date.date() < date_from:
+                            logger.info(
+                                "Lote ainda nao alcancou o periodo desejado; a busca incremental continuara. lote=%s intervalo_lote=%s..%s",
+                                batches_processed,
+                                batch_scan.min_issue_date,
+                                batch_scan.max_issue_date,
+                            )
+                        empty_filter_batches += 1
+
+                    batch_fully_after_period = bool(batch_scan.min_issue_date and batch_scan.min_issue_date.date() > date_to)
+                    if batch_fully_after_period:
+                        period_overshot = True
+                        if not batch_filtered:
+                            batches_past_period += 1
+                    else:
+                        batches_past_period = 0
+
                     if batch_scan.max_issue_date and batch_scan.max_issue_date.date() < date_from:
                         logger.info(
-                            "Lote ainda nao alcancou o periodo desejado; a busca incremental continuara. lote=%s intervalo_lote=%s..%s",
+                            "Lote ainda contem documentos anteriores ao periodo desejado. lote=%s intervalo_lote=%s..%s",
                             batches_processed,
                             batch_scan.min_issue_date,
                             batch_scan.max_issue_date,
                         )
-                    empty_filter_batches += 1
 
-                batch_fully_after_period = bool(batch_scan.min_issue_date and batch_scan.min_issue_date.date() > date_to)
-                if batch_fully_after_period:
-                    period_overshot = True
-                    if not batch_filtered:
-                        batches_past_period += 1
-                else:
-                    batches_past_period = 0
+                    last_nsu = max(last_nsu, max(int(item.get("NSU") or 0) for item in batch_documents))
+                    next_nsu = last_nsu + 1
 
-                if batch_scan.max_issue_date and batch_scan.max_issue_date.date() < date_from:
-                    logger.info(
-                        "Lote ainda contem documentos anteriores ao periodo desejado. lote=%s intervalo_lote=%s..%s",
-                        batches_processed,
-                        batch_scan.min_issue_date,
-                        batch_scan.max_issue_date,
-                    )
-
-                last_nsu = max(last_nsu, max(int(item.get("NSU") or 0) for item in batch_documents))
-                next_nsu = last_nsu + 1
-
-                if progress_callback is not None:
-                    progress_callback(
-                        NfseBatchProgress(
-                            batch_number=batches_processed,
-                            batch_documents=batch_total,
-                            last_nsu=last_nsu,
-                            next_nsu=next_nsu,
-                            batch_date_min=batch_scan.min_issue_date,
-                            batch_date_max=batch_scan.max_issue_date,
-                            documents_read=documents_read,
-                            documents_in_period=matching_documents_found,
+                    if progress_callback is not None:
+                        progress_callback(
+                            NfseBatchProgress(
+                                batch_number=batches_processed,
+                                batch_documents=batch_total,
+                                last_nsu=last_nsu,
+                                next_nsu=next_nsu,
+                                batch_date_min=batch_scan.min_issue_date,
+                                batch_date_max=batch_scan.max_issue_date,
+                                documents_read=documents_read,
+                                documents_in_period=matching_documents_found,
+                            )
                         )
-                    )
 
-                logger.info(
-                    "Lote ADN processado. lote=%s status=%s documentos_no_lote=%s documentos_filtrados=%s "
-                    "intervalo_datas=%s..%s empty_filter_batches=%s docs_lidos_total=%s last_nsu=%s",
-                    batches_processed,
-                    status,
-                    batch_total,
-                    len(batch_filtered),
-                    batch_scan.min_issue_date,
-                    batch_scan.max_issue_date,
-                    empty_filter_batches,
-                    documents_read,
-                    last_nsu,
-                )
-
-                if batches_past_period >= self.stop_after_batches_past_period:
-                    stop_reason = "period_surpassed"
                     logger.info(
-                        "Execucao real interrompida apos %s lotes consecutivos alem do periodo solicitado. lote=%s intervalo_lote=%s..%s",
-                        batches_past_period,
+                        "Lote ADN processado. lote=%s status=%s http_status=%s documentos_adn=%s documentos_nfse=%s "
+                        "documentos_filtrados=%s fora_tipo=%s fora_periodo=%s fora_busca=%s intervalo_datas=%s..%s "
+                        "empty_filter_batches=%s docs_lidos_total=%s last_nsu=%s next_nsu=%s",
                         batches_processed,
+                        status,
+                        http_status or "NA",
+                        batch_scan.adn_documents_received,
+                        batch_total,
+                        len(batch_filtered),
+                        batch_scan.filtered_out_by_direction,
+                        batch_scan.filtered_out_by_date,
+                        batch_scan.filtered_out_by_search,
                         batch_scan.min_issue_date,
                         batch_scan.max_issue_date,
-                    )
-                    break
-
-                if self.stop_after_first_match and batch_filtered:
-                    logger.info("Busca operacional encerrada no primeiro documento compativel encontrado.")
-                    break
-
-                if empty_filter_batches >= self.max_empty_filter_batches:
-                    stop_reason = "max_empty_filter_batches_reached"
-                    logger.info(
-                        "Busca incremental encerrada pelo limite de lotes sem aderencia ao periodo. "
-                        "empty_filter_batches=%s limite=%s",
                         empty_filter_batches,
-                        self.max_empty_filter_batches,
+                        documents_read,
+                        last_nsu,
+                        next_nsu,
                     )
-                    break
 
-                if self.batch_pause_ms > 0 and batches_processed < max_batches:
-                    pause_seconds = self.batch_pause_ms / 1000
-                    logger.info(
-                        "Aguardando %s segundos antes do proximo lote para respeitar limite da API oficial.",
-                        pause_seconds,
-                    )
-                    time_module.sleep(self.batch_pause_ms / 1000)
+                    if batches_past_period >= self.stop_after_batches_past_period:
+                        stop_reason = "period_surpassed"
+                        logger.info(
+                            "Execucao real interrompida apos %s lotes consecutivos alem do periodo solicitado. lote=%s intervalo_lote=%s..%s",
+                            batches_past_period,
+                            batches_processed,
+                            batch_scan.min_issue_date,
+                            batch_scan.max_issue_date,
+                        )
+                        break
+
+                    if self.stop_after_first_match and batch_filtered:
+                        logger.info("Busca operacional encerrada no primeiro documento compativel encontrado.")
+                        break
+
+                    if empty_filter_batches >= self.max_empty_filter_batches:
+                        stop_reason = "max_empty_filter_batches_reached"
+                        logger.info(
+                            "Busca incremental encerrada pelo limite de lotes sem aderencia ao periodo. "
+                            "empty_filter_batches=%s limite=%s",
+                            empty_filter_batches,
+                            self.max_empty_filter_batches,
+                        )
+                        break
+
+                    if self.batch_pause_ms > 0 and batches_processed < max_batches:
+                        pause_seconds = self.batch_pause_ms / 1000
+                        logger.info(
+                            "Aguardando %s segundos antes do proximo lote para respeitar limite da API oficial.",
+                            pause_seconds,
+                        )
+                        time_module.sleep(self.batch_pause_ms / 1000)
+        except RuntimeError as exc:
+            if isinstance(exc, NfseClientError):
+                raise
+            raise self._build_runtime_certificate_error(exc, operation_label="distribuicao_nfs_e") from exc
 
         if collected_documents and stop_reason == "max_batches_reached":
             stop_reason = "matching_documents_found"
@@ -793,6 +1096,8 @@ class NfseClient:
 
         return NfseFetchResult(
             documents=collected_documents,
+            start_nsu=start_nsu,
+            end_nsu=last_nsu,
             batches_processed=batches_processed,
             last_nsu=last_nsu,
             next_nsu=next_nsu,
@@ -811,6 +1116,11 @@ class NfseClient:
             overall_date_max=overall_date_max,
             documents_outside_period=documents_outside_period,
             matching_documents_found=matching_documents_found,
+            adn_documents_received=documents_received_from_adn,
+            filtered_out_by_direction=filtered_out_by_direction,
+            filtered_out_by_date=filtered_out_by_date,
+            filtered_out_by_search=filtered_out_by_search,
+            adn_statuses=adn_statuses,
         )
 
     def _request_distribution_batch(
@@ -832,17 +1142,42 @@ class NfseClient:
 
         if response.status_code in {401, 403, 496}:
             raise NfseAuthenticationError(
-                "Falha de autenticacao no servico NFS-e. Verifique certificado, cadeia ICP-Brasil e autorizacao."
+                "Falha de autenticacao no servico NFS-e. Verifique certificado, cadeia ICP-Brasil e autorizacao.",
+                error_code="AUTH_ERROR",
+                details={
+                    "endpoint": url,
+                    "http_status": response.status_code,
+                    "response_snippet": self._response_snippet(response),
+                },
             )
         if response.status_code >= 500:
-            raise NfseClientError(f"A API oficial da NFS-e respondeu com erro {response.status_code}.")
+            raise NfseClientError(
+                f"A API oficial da NFS-e respondeu com erro {response.status_code}.",
+                error_code="API_HTTP_ERROR",
+                details={
+                    "endpoint": url,
+                    "http_status": response.status_code,
+                    "response_snippet": self._response_snippet(response),
+                },
+            )
 
         try:
             payload = response.json()
         except ValueError as exc:
-            raise NfseClientError("A API oficial da NFS-e retornou um conteudo inesperado.") from exc
+            raise NfseClientError(
+                "A API oficial da NFS-e retornou um conteudo inesperado.",
+                error_code="API_PARSE_ERROR",
+                details={
+                    "endpoint": url,
+                    "http_status": response.status_code,
+                    "response_snippet": self._response_snippet(response),
+                },
+            ) from exc
 
         self._raise_if_rate_limited_from_payload(url=url, payload=payload)
+        payload["_http_status"] = response.status_code
+        payload["_requested_nsu"] = nsu
+        payload["_response_endpoint"] = url
         return payload
 
     def _scan_distribution_batch(
@@ -860,10 +1195,15 @@ class NfseClient:
         filtered_documents: list[NfseRemoteDocument] = []
         received_detected = 0
         emitted_detected = 0
+        adn_documents_received = 0
+        filtered_out_by_direction = 0
+        filtered_out_by_date = 0
+        filtered_out_by_search = 0
 
         for item in batch_documents:
             if item.get("TipoDocumento") != "NFSE":
                 continue
+            adn_documents_received += 1
 
             try:
                 document = self._parse_distribution_document(item)
@@ -880,6 +1220,7 @@ class NfseClient:
                 emitted_detected += 1
 
             if document.query_type != expected_query_type:
+                filtered_out_by_direction += 1
                 logger.info(
                     "Documento NSU=%s ignorado por tipo. esperado=%s detectado=%s cnpj_consulta=%s prestador=%s tomador=%s intermediario=%s motivo=%s",
                     item.get("NSU"),
@@ -892,17 +1233,20 @@ class NfseClient:
                     document.classification_reason,
                 )
                 continue
-            if document.issue_date.date() < date_from or document.issue_date.date() > date_to:
+            issue_day = document.issue_date.date()
+            if issue_day < date_from or issue_day > date_to:
+                filtered_out_by_date += 1
                 logger.info(
                     "Documento NSU=%s ignorado por periodo. emissao=%s periodo=%s..%s cnpj_consulta=%s",
                     item.get("NSU"),
-                    document.issue_date.date(),
+                    issue_day,
                     date_from,
                     date_to,
                     self.company_cnpj,
                 )
                 continue
             if search and not self._matches_search(document, search):
+                filtered_out_by_search += 1
                 logger.info(
                     "Documento NSU=%s ignorado por termo de busca. termo=%s numero=%s prestador=%s tomador=%s",
                     item.get("NSU"),
@@ -918,11 +1262,16 @@ class NfseClient:
         min_issue_date = min((doc.issue_date for doc in all_documents), default=None)
         max_issue_date = max((doc.issue_date for doc in all_documents), default=None)
         logger.info(
-            "Lote classificado. cnpj_consulta=%s recebidas_detectadas=%s emitidas_detectadas=%s filtradas=%s intervalo=%s..%s",
+            "Lote classificado. cnpj_consulta=%s documentos_adn=%s recebidas_detectadas=%s emitidas_detectadas=%s "
+            "filtradas=%s fora_tipo=%s fora_periodo=%s fora_busca=%s intervalo=%s..%s",
             self.company_cnpj,
+            adn_documents_received,
             received_detected,
             emitted_detected,
             len(filtered_documents),
+            filtered_out_by_direction,
+            filtered_out_by_date,
+            filtered_out_by_search,
             min_issue_date,
             max_issue_date,
         )
@@ -931,6 +1280,10 @@ class NfseClient:
             filtered_documents=filtered_documents,
             min_issue_date=min_issue_date,
             max_issue_date=max_issue_date,
+            adn_documents_received=adn_documents_received,
+            filtered_out_by_direction=filtered_out_by_direction,
+            filtered_out_by_date=filtered_out_by_date,
+            filtered_out_by_search=filtered_out_by_search,
         )
 
     def _parse_distribution_document(self, item: dict[str, Any]) -> NfseRemoteDocument:
@@ -1099,16 +1452,21 @@ class NfseClient:
         url = f"{self.sefin_base_url}/nfse/{access_key}"
         logger.info("Consulta individual de XML por chave preparada. endpoint=%s chave=%s", url, access_key)
 
-        with self.cert_handler.temporary_cert_tuple() as cert_tuple:
-            response = self._perform_get_request(
-                session=None,
-                url=url,
-                params=None,
-                cert_tuple=cert_tuple,
-                operation_label="download_xml_nfse",
-                request_error_message="Falha ao consultar o XML individual da NFS-e.",
-                headers=self._build_headers(),
-            )
+        try:
+            with self.cert_handler.temporary_cert_tuple() as cert_tuple:
+                response = self._perform_get_request(
+                    session=None,
+                    url=url,
+                    params=None,
+                    cert_tuple=cert_tuple,
+                    operation_label="download_xml_nfse",
+                    request_error_message="Falha ao consultar o XML individual da NFS-e.",
+                    headers=self._build_headers(),
+                )
+        except RuntimeError as exc:
+            if isinstance(exc, NfseClientError):
+                raise
+            raise self._build_runtime_certificate_error(exc, operation_label="download_xml_nfse") from exc
 
         if response.status_code == 404:
             return None
@@ -1144,20 +1502,23 @@ class NfseClient:
         request_error_message: str,
         headers: dict[str, str] | None = None,
     ) -> requests.Response:
-        rate_limit_retry_used = False
         request_headers = headers or self._build_headers()
 
         for attempt in range(1, self.transient_retry_attempts + 1):
+            cert_state = self._cert_tuple_state(cert_tuple)
             logger.info(
-                "Chamada HTTP NFS-e preparada. operacao=%s endpoint=%s params=%s tentativa=%s/%s",
+                "Chamada HTTP NFS-e preparada. operacao=%s endpoint=%s params=%s tentativa=%s/%s cert_path=%s key_path=%s",
                 operation_label,
                 url,
                 params,
                 attempt,
                 self.transient_retry_attempts,
+                cert_state["cert_path"],
+                cert_state["key_path"],
             )
 
             try:
+                self._ensure_cert_tuple_ready(cert_tuple, operation_label=operation_label, url=url)
                 if session is not None:
                     response = session.get(
                         url,
@@ -1173,31 +1534,110 @@ class NfseClient:
                         headers=request_headers,
                         timeout=(20, self.timeout_seconds),
                     )
+            except requests.exceptions.SSLError as exc:
+                logger.error(
+                    "Falha SSL/mTLS na chamada NFS-e. operacao=%s endpoint=%s tentativa=%s/%s erro=%s cert_path=%s key_path=%s exists(cert)=%s exists(key)=%s",
+                    operation_label,
+                    url,
+                    attempt,
+                    self.transient_retry_attempts,
+                    exc,
+                    cert_state["cert_path"],
+                    cert_state["key_path"],
+                    cert_state["cert_exists"],
+                    cert_state["key_exists"],
+                    exc_info=True,
+                )
+                raise NfseSslError(
+                    "Falha SSL/mTLS ao consultar o servico oficial da NFS-e.",
+                    error_code="SSL_ERROR",
+                    details={
+                        "endpoint": url,
+                        "operation": operation_label,
+                        "technical_message": str(exc),
+                        **cert_state,
+                    },
+                ) from exc
+            except FileNotFoundError as exc:
+                logger.error(
+                    "Arquivo runtime do certificado nao foi encontrado durante a chamada NFS-e. operacao=%s endpoint=%s tentativa=%s/%s erro=%s cert_path=%s key_path=%s exists(cert)=%s exists(key)=%s",
+                    operation_label,
+                    url,
+                    attempt,
+                    self.transient_retry_attempts,
+                    exc,
+                    cert_state["cert_path"],
+                    cert_state["key_path"],
+                    cert_state["cert_exists"],
+                    cert_state["key_exists"],
+                    exc_info=True,
+                )
+                raise NfseSslError(
+                    "Falha ao acessar os arquivos runtime do certificado para a conexao mTLS.",
+                    error_code="SSL_ERROR",
+                    details={
+                        "endpoint": url,
+                        "operation": operation_label,
+                        "technical_message": str(exc),
+                        **cert_state,
+                    },
+                ) from exc
             except (requests.Timeout, requests.ConnectionError) as exc:
                 if attempt >= self.transient_retry_attempts:
                     logger.error(
-                        "Falha transitoria esgotou as tentativas. operacao=%s endpoint=%s tentativa=%s/%s",
+                        "Falha transitoria esgotou as tentativas. operacao=%s endpoint=%s tentativa=%s/%s erro=%s cert_path=%s key_path=%s exists(cert)=%s exists(key)=%s",
                         operation_label,
                         url,
                         attempt,
                         self.transient_retry_attempts,
+                        exc,
+                        cert_state["cert_path"],
+                        cert_state["key_path"],
+                        cert_state["cert_exists"],
+                        cert_state["key_exists"],
+                        exc_info=True,
                     )
-                    raise NfseClientError(request_error_message) from exc
+                    raise NfseClientError(
+                        request_error_message,
+                        error_code="API_HTTP_ERROR",
+                        details={
+                            "endpoint": url,
+                            "operation": operation_label,
+                            "technical_message": str(exc),
+                            **cert_state,
+                        },
+                    ) from exc
 
                 backoff_seconds = self.transient_retry_base_seconds * (2 ** (attempt - 1))
                 logger.warning(
-                    "Falha transitoria na chamada NFS-e. operacao=%s endpoint=%s tentativa=%s/%s backoff=%ss erro=%s",
+                    "Falha transitoria na chamada NFS-e. operacao=%s endpoint=%s tentativa=%s/%s backoff=%ss erro=%s cert_path=%s key_path=%s exists(cert)=%s exists(key)=%s",
                     operation_label,
                     url,
                     attempt,
                     self.transient_retry_attempts,
                     backoff_seconds,
                     exc,
+                    cert_state["cert_path"],
+                    cert_state["key_path"],
+                    cert_state["cert_exists"],
+                    cert_state["key_exists"],
                 )
                 time_module.sleep(backoff_seconds)
                 continue
             except requests.RequestException as exc:
-                raise NfseClientError(request_error_message) from exc
+                response = getattr(exc, "response", None)
+                raise NfseClientError(
+                    request_error_message,
+                    error_code="API_HTTP_ERROR",
+                        details={
+                            "endpoint": url,
+                            "operation": operation_label,
+                            "technical_message": str(exc),
+                            "http_status": getattr(response, "status_code", None),
+                            "response_snippet": self._response_snippet(response),
+                            **cert_state,
+                        },
+                    ) from exc
 
             retry_after_header = response.headers.get("Retry-After")
             logger.info(
@@ -1214,29 +1654,13 @@ class NfseClient:
                 blocked_until = db_now() + timedelta(seconds=retry_after_seconds)
                 logger.warning(
                     "Rate limit NFS-e identificado. operacao=%s endpoint=%s retry_after=%s segundos_espera=%s "
-                    "bloqueado_ate=%s retry_automatico_ja_usado=%s",
+                    "bloqueado_ate=%s",
                     operation_label,
                     url,
                     retry_after_header,
                     retry_after_seconds,
                     blocked_until,
-                    rate_limit_retry_used,
                 )
-                if (
-                    not rate_limit_retry_used
-                    and retry_after_header
-                    and retry_after_seconds <= self.max_auto_retry_after_seconds
-                ):
-                    rate_limit_retry_used = True
-                    logger.warning(
-                        "Retry controlado de 429 sera executado. operacao=%s endpoint=%s espera=%ss",
-                        operation_label,
-                        url,
-                        retry_after_seconds,
-                    )
-                    time_module.sleep(retry_after_seconds)
-                    continue
-
                 raise NfseRateLimitError(
                     endpoint=url,
                     blocked_until=blocked_until,
@@ -1247,6 +1671,64 @@ class NfseClient:
             return response
 
         raise NfseClientError(request_error_message)
+
+    @staticmethod
+    def _response_snippet(response: requests.Response | None, *, limit: int = 300) -> str | None:
+        if response is None:
+            return None
+        try:
+            content = (response.text or "").strip()
+        except Exception:
+            return None
+        if not content:
+            return None
+        return content[:limit]
+
+    def _build_runtime_certificate_error(self, exc: RuntimeError, *, operation_label: str) -> NfseSslError:
+        runtime_state = self.cert_handler.validate_runtime_certificate_files(rebuild_if_missing=False)
+        return NfseSslError(
+            "Falha SSL/mTLS ao acessar a API oficial da NFS-e.",
+            error_code="SSL_ERROR",
+            details={
+                "operation": operation_label,
+                "technical_message": str(exc),
+                "runtime_cert_dir": runtime_state.get("runtime_dir"),
+                "cert_path": runtime_state.get("cert_path"),
+                "key_path": runtime_state.get("key_path"),
+                "cert_exists": runtime_state.get("cert_exists"),
+                "key_exists": runtime_state.get("key_exists"),
+                "cert_readable": runtime_state.get("cert_readable"),
+                "key_readable": runtime_state.get("key_readable"),
+            },
+        )
+
+    @staticmethod
+    def _ensure_cert_tuple_ready(cert_tuple: tuple[str, str], *, operation_label: str, url: str) -> None:
+        missing = [path for path in cert_tuple if not Path(path).exists()]
+        if not missing:
+            return
+        cert_state = NfseClient._cert_tuple_state(cert_tuple)
+        raise NfseSslError(
+            "Arquivos runtime do certificado nao estao disponiveis para a conexao mTLS.",
+            error_code="SSL_ERROR",
+            details={
+                "endpoint": url,
+                "operation": operation_label,
+                "missing_cert_files": missing,
+                **cert_state,
+            },
+        )
+
+    @staticmethod
+    def _cert_tuple_state(cert_tuple: tuple[str, str]) -> dict[str, object]:
+        cert_path = Path(cert_tuple[0]).resolve()
+        key_path = Path(cert_tuple[1]).resolve()
+        return {
+            "cert_path": str(cert_path),
+            "key_path": str(key_path),
+            "cert_exists": cert_path.exists(),
+            "key_exists": key_path.exists(),
+        }
 
     def _build_headers(self) -> dict[str, str]:
         headers = {"Accept": "application/json"}
@@ -1269,10 +1751,15 @@ class NfseClient:
     def _raise_if_rate_limited_from_payload(self, *, url: str, payload: dict[str, Any]) -> None:
         messages = self._normalize_messages(payload.get("Alertas")) + self._normalize_messages(payload.get("Erros"))
         joined = " | ".join(messages).lower()
-        if "limite" not in joined or "aguarde" not in joined:
+        abuse_detected = any("656" in message for message in messages) or "consumo indevido" in joined
+        rate_limit_detected = ("limite" in joined and "aguarde" in joined) or abuse_detected
+        if not rate_limit_detected:
             return
 
-        blocked_until = self._extract_blocked_until_from_messages(messages)
+        blocked_until = self._extract_blocked_until_from_messages(
+            messages,
+            default_seconds=self.ABUSE_BLOCK_SECONDS if abuse_detected else None,
+        )
         retry_after_seconds = max(1, int((blocked_until - db_now()).total_seconds()))
         raise NfseRateLimitError(
             endpoint=url,
@@ -1281,11 +1768,17 @@ class NfseClient:
             retry_after_header=None,
         )
 
-    def _extract_blocked_until_from_messages(self, messages: list[str]) -> datetime:
+    def _extract_blocked_until_from_messages(
+        self,
+        messages: list[str],
+        *,
+        default_seconds: int | None = None,
+    ) -> datetime:
         combined = " ".join(messages)
         match = re.search(r"(\d{1,2}:\d{2})(?:[:h](\d{2}))?", combined)
         if not match:
-            return db_now() + timedelta(seconds=self.rate_limit_default_seconds)
+            fallback_seconds = default_seconds or self.rate_limit_default_seconds
+            return db_now() + timedelta(seconds=fallback_seconds)
 
         hour, minute = match.group(1).split(":")
         second = match.group(2) or "00"
@@ -1413,7 +1906,13 @@ class NfseClient:
 
     @staticmethod
     def _parse_issue_date(value: Any) -> datetime:
+        try:
+            local_timezone = ZoneInfo(getattr(settings, "timezone", "America/Sao_Paulo"))
+        except Exception:
+            local_timezone = None
         if isinstance(value, datetime):
+            if value.tzinfo is not None and local_timezone is not None:
+                return value.astimezone(local_timezone).replace(tzinfo=None)
             return value.replace(tzinfo=None)
         if isinstance(value, date):
             return datetime.combine(value, time(hour=9))
@@ -1425,7 +1924,10 @@ class NfseClient:
         normalized = candidate.replace("Z", "+00:00")
         for parser in (datetime.fromisoformat,):
             try:
-                return parser(normalized).replace(tzinfo=None)
+                parsed = parser(normalized)
+                if parsed.tzinfo is not None and local_timezone is not None:
+                    return parsed.astimezone(local_timezone).replace(tzinfo=None)
+                return parsed.replace(tzinfo=None)
             except ValueError:
                 continue
 

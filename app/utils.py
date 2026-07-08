@@ -208,11 +208,11 @@ def get_runtime_identity() -> str:
 
 def format_cnpj(cnpj: str) -> str:
     """Format CNPJ using the standard mask."""
-    if len(cnpj) != 14:
+    if len(cnpj) != 14 or not cnpj.isdigit():
         return cnpj
     return f"{cnpj[:2]}.{cnpj[2:5]}.{cnpj[5:8]}/{cnpj[8:12]}-{cnpj[12:]}"
 
 
 def clean_cnpj(cnpj: str) -> str:
-    """Strip any mask from a CNPJ value."""
-    return "".join(char for char in cnpj if char.isdigit())
+    """Normalize a CNPJ-like identifier while preserving alphanumeric characters."""
+    return "".join(char for char in str(cnpj or "") if char.isalnum()).upper()

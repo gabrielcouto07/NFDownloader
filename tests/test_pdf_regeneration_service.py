@@ -71,7 +71,7 @@ def test_regeneration_quarantines_blank_pdf_and_replaces_it(isolated_runtime):
     assert summary.pdfs_invalid_replaced == 1
     assert summary.pdfs_quarantined == 1
     assert validate_pdf_file(pdf_path).valid is True
-    assert list((root.parent / "CONFIG" / "NFSE_RUNTIME" / "quarantine" / "pdf_blank").rglob("nfse_124.pdf"))
+    assert list((root.parent / ".quarantine" / "pdf_invalid").rglob("nfse_124.pdf"))
 
 
 def test_regeneration_keeps_existing_valid_pdf_when_force_false(isolated_runtime):

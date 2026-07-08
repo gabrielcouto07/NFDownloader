@@ -4,6 +4,7 @@ Central application configuration.
 
 import os
 from pathlib import Path
+from datetime import date
 
 from pydantic import AliasChoices, Field, PrivateAttr
 from pydantic_settings import (
@@ -40,13 +41,17 @@ class Settings(BaseSettings):
 
     use_mock_sefaz: bool = True
     nfse_api_base_url: str = ""
+    nfse_distribution_api_base_url: str = ""
+    nfse_danfse_api_base_url: str = ""
     nfse_api_token: str = ""
     nfse_api_timeout_seconds: int = 30
     nfse_pdf_official_url_template: str = ""
+    nfse_danfse_api_deprecated: bool = False
     nfse_search_mode: str = "smart"
     nfse_smart_search_max_calls: int = 15
     nfse_real_max_batches: int = 100
     nfse_real_max_batches_per_cycle: int = 1
+    nfse_manual_search_min_batches: int = 100
     nfse_real_max_docs_per_run: int = 500
     nfse_max_empty_filter_batches: int = 15
     nfse_real_stop_after_batches_past_period: int = 5
@@ -146,13 +151,43 @@ class Settings(BaseSettings):
         """Return SEFAZ environment code."""
         return "1" if self.sefaz_env == "producao" else "2"
 
+    def get_nfse_distribution_base_url(self, environment: str | None = None) -> str:
+        """Return the configured ADN distribution endpoint base URL."""
+        env = environment or self.sefaz_env
+        configured = (self.nfse_distribution_api_base_url or self.nfse_api_base_url or "").strip().rstrip("/")
+        if configured:
+            return configured
+        if env == "producao":
+            return "https://adn.nfse.gov.br/contribuintes"
+        return "https://adn.producaorestrita.nfse.gov.br/contribuintes"
+
+    def get_nfse_danfse_base_url(self, environment: str | None = None) -> str:
+        """Return the configured DANFSe endpoint base URL."""
+        env = environment or self.sefaz_env
+        configured = (self.nfse_danfse_api_base_url or "").strip().rstrip("/")
+        if configured:
+            return configured
+        if env == "producao":
+            return "https://adn.nfse.gov.br/danfse"
+        return "https://adn.producaorestrita.nfse.gov.br/danfse"
+
+    def is_nfse_danfse_api_deprecated(self, *, reference_date: date | None = None) -> bool:
+        """Return whether the legacy DANFSe API should be skipped."""
+        if bool(self.nfse_danfse_api_deprecated):
+            return True
+        if os.getenv("NFE_DOWNLOADER_TESTING", "").lower() == "1":
+            return False
+        today = reference_date or date.today()
+        return today >= date(2026, 7, 15)
+
     def validate_required_fields(self) -> dict[str, str]:
         """Validate only fields that matter for the current mode."""
         errors: dict[str, str] = {}
 
         if self.company_cnpj:
-            if len(self.company_cnpj) != 14 or not self.company_cnpj.isdigit():
-                errors["company_cnpj"] = "CNPJ deve conter 14 digitos numericos"
+            normalized_company_cnpj = "".join(char for char in self.company_cnpj if char.isalnum()).upper()
+            if len(normalized_company_cnpj) < 14:
+                errors["company_cnpj"] = "CNPJ deve conter ao menos 14 caracteres alfanumericos apos remover a mascara"
         elif not self.use_mock_sefaz:
             errors["company_cnpj"] = "CNPJ da empresa e obrigatorio no modo real"
 
@@ -186,6 +221,8 @@ class Settings(BaseSettings):
         self.get_storage_logs_dir().mkdir(parents=True, exist_ok=True)
         self.get_storage_exports_dir().mkdir(parents=True, exist_ok=True)
         self.get_storage_quarantine_dir().mkdir(parents=True, exist_ok=True)
+        self.get_storage_runtime_dir().mkdir(parents=True, exist_ok=True)
+        self.get_runtime_certificates_dir().mkdir(parents=True, exist_ok=True)
         self.get_nfse_root_path().mkdir(parents=True, exist_ok=True)
         self.get_nfse_runtime_dir().mkdir(parents=True, exist_ok=True)
         self.get_nfse_state_dir().mkdir(parents=True, exist_ok=True)
@@ -219,6 +256,14 @@ class Settings(BaseSettings):
     def get_storage_quarantine_dir(self) -> Path:
         """Return the shared quarantine folder used by the NFSE downloader."""
         return self.get_storage_base_path() / ".quarantine"
+
+    def get_storage_runtime_dir(self) -> Path:
+        """Return the shared runtime support directory under the storage root."""
+        return self.get_storage_base_path() / ".runtime"
+
+    def get_runtime_certificates_dir(self) -> Path:
+        """Return the shared runtime directory for prepared mTLS certificate files."""
+        return self.get_storage_runtime_dir() / "certificates"
 
     def get_nfse_runtime_dir(self) -> Path:
         """Return the local technical runtime area kept outside the shared NFSE tree."""
