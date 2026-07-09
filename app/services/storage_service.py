@@ -639,7 +639,7 @@ class StorageService:
             key_part = f"_NSU{document.nsu}"
 
         suffix = f".{file_format.lower()}"
-        stem = sanitize_filename(f"{issue_date}_{principal_cnpj}_NFSE_{number_part}{key_part}")
+        stem = sanitize_filename(f"{file_format.upper()}_NFSE_{number_part}_{issue_date}_{principal_cnpj}{key_part}")
         return f"{stem[: max(1, 200 - len(suffix))]}{suffix}"
 
     @staticmethod

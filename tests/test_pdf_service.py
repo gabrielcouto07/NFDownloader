@@ -166,6 +166,52 @@ async def test_pdf_fallback_failure_returns_unavailable(monkeypatch):
     assert resolution.source == "none"
 
 
+async def test_pdf_service_does_not_generate_local_pdf_when_fallback_is_disabled(monkeypatch):
+    original_flag = settings.nfse_enable_pdf_fallback
+    settings.nfse_enable_pdf_fallback = False
+    document = NfseRemoteDocument(
+        document_id="doc-no-local-pdf",
+        number="126",
+        series=None,
+        issue_date=datetime(2026, 7, 8, 9, 0),
+        query_type="recebidas",
+        issuer_name="Fornecedor Teste",
+        issuer_cnpj="11111111000111",
+        recipient_name="Empresa Tomadora",
+        recipient_cnpj="22222222000122",
+        access_key="ABC126",
+        xml_content="<NFSe><nNFSe>126</nNFSe></NFSe>",
+        pdf_content=None,
+        nsu=156,
+    )
+    calls = {"fallback": 0}
+
+    class DummyClient:
+        async def download_pdf_by_access_key(self, access_key):
+            return None
+
+        async def download_public_portal_pdf_by_access_key(self, access_key):
+            return None
+
+        async def download_xml_by_access_key(self, access_key):
+            return document.xml_content
+
+    def forbidden_fallback(self, document, xml_content=None):
+        calls["fallback"] += 1
+        return b"%PDF-1.4\n%%EOF"
+
+    monkeypatch.setattr("app.services.pdf_service.PdfService.build_fallback_pdf_for_document", forbidden_fallback)
+
+    try:
+        resolution = await PdfService().resolve_pdf(DummyClient(), document)
+    finally:
+        settings.nfse_enable_pdf_fallback = original_flag
+
+    assert resolution.content is None
+    assert resolution.source == "none"
+    assert calls["fallback"] == 0
+
+
 def test_nfse_parser_does_not_copy_first_cnpj_to_all_roles():
     xml = """
     <NFSe>
@@ -252,7 +298,9 @@ def test_nfse_parser_keeps_legacy_adjustment_fields_with_deprecation_log(monkeyp
 
 async def test_pdf_service_skips_legacy_danfse_api_when_deprecated(monkeypatch):
     original_flag = settings.nfse_danfse_api_deprecated
+    original_fallback = settings.nfse_enable_pdf_fallback
     settings.nfse_danfse_api_deprecated = True
+    settings.nfse_enable_pdf_fallback = True
     document = NfseRemoteDocument(
         document_id="doc-nt009-local",
         number="125",
@@ -286,6 +334,7 @@ async def test_pdf_service_skips_legacy_danfse_api_when_deprecated(monkeypatch):
         resolution = await PdfService().resolve_pdf(DummyClient(), document)
     finally:
         settings.nfse_danfse_api_deprecated = original_flag
+        settings.nfse_enable_pdf_fallback = original_fallback
 
     assert resolution.content is not None
     assert resolution.used_fallback is False

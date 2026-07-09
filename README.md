@@ -83,10 +83,10 @@ Importante:
 
 - a API oficial do contribuinte nao faz consulta direta por periodo
 - ela distribui documentos em lotes incrementais por `NSU`
-- o app baixa os XMLs oficiais, interpreta cada documento e so depois aplica os filtros de periodo e tipo
+- o app estima o ponto de partida pelo periodo solicitado, baixa os XMLs oficiais do lote, interpreta cada documento e aplica os filtros de periodo, tipo e busca antes de salvar
 - nao mantemos uma copia local versionada de `nfse_contribuintes_swagger.json`; se o swagger oficial for preciso no futuro, use `https://adn.nfse.gov.br/swagger/v1/swagger.json`
 
-Por isso, no primeiro uso real, pode ser preciso processar mais de um lote ate alcancar o periodo desejado.
+Por isso, a consulta real ainda usa NSU, mas a operacao normal e dirigida pelo periodo informado e nao deve varrer historico inteiro por padrao.
 
 ## Uso centralizado em rede
 
@@ -110,10 +110,12 @@ CERT_FILE=./empresa.pfx
 CERT_PASSWORD=suasenhaaqui
 XML_STORAGE_DIR=J:\TI\teste\FiscalDownloader
 NFSE_API_TIMEOUT_SECONDS=30
+NFSE_SEARCH_MODE=cursor
 NFSE_REAL_MAX_BATCHES=1
 NFSE_REAL_MAX_BATCHES_PER_CYCLE=1
+NFSE_MANUAL_SEARCH_MIN_BATCHES=1
 NFSE_REAL_MAX_DOCS_PER_RUN=50
-NFSE_MAX_EMPTY_FILTER_BATCHES=999
+NFSE_MAX_EMPTY_FILTER_BATCHES=3
 NFSE_REAL_BATCH_PAUSE_MS=0
 NFSE_REAL_START_NSU=
 NFSE_LOCK_TIMEOUT_MINUTES=30
@@ -121,9 +123,9 @@ NFSE_STOP_AFTER_FIRST_MATCH=false
 NFSE_BACKGROUND_SYNC_ENABLED=true
 NFSE_SYNC_INTERVAL_SECONDS=75
 NFSE_STOP_WHEN_REACH_TARGET_PERIOD=true
-NFSE_SAVE_ALL_RECEIVED_DFES=true
+NFSE_SAVE_ALL_RECEIVED_DFES=false
 NFSE_RATE_LIMIT_DEFAULT_SECONDS=900
-NFSE_GENERATE_PDF_FALLBACK=true
+NFSE_GENERATE_PDF_FALLBACK=false
 NFSE_VALIDATION_MODE=false
 ```
 
@@ -133,23 +135,28 @@ Observacoes:
 - `NFSE_API_TOKEN` e opcional.
 - `XML_STORAGE_DIR` define a raiz da rede onde tudo sera salvo.
 - `NFSE_REAL_START_NSU` vazio faz o app continuar do `next_nsu` salvo em arquivo. Preencha esse campo so como override explicito de teste.
+- `NFSE_SEARCH_MODE=cursor` e o padrao operacional seguro: segue o cursor salvo e evita sondagens extras de NSU.
 
-## State, cooldown e lock compartilhado
+## State, cooldown e lock
 
-Arquivos operacionais gravados automaticamente em `J:\TI\teste\FiscalDownloader\NFSE`:
+Arquivos operacionais gravados automaticamente em `data/nfse_runtime`:
 
-- `.state/last_nsu_<cnpj>_<tipo>_<ambiente>.json` guarda `last_nsu`, `next_nsu`, datas do ultimo lote e contadores.
-- `.state/rate_limit_<cnpj>_<ambiente>.json` guarda o bloqueio temporario quando a API oficial responde com `429`.
-- `.locks/nfse_download.lock` serializa a execucao entre varios usuarios da rede.
+- `state/last_nsu_<cnpj>_<tipo>_<ambiente>.json` guarda `last_nsu`, `next_nsu`, datas do ultimo lote e contadores.
+- `state/rate_limit_<cnpj>_<ambiente>.json` guarda o bloqueio temporario quando a API oficial responde com `429`.
+- `state/sync_progress_<cnpj>_<tipo>_<ambiente>.json` guarda o progresso visivel do periodo atual.
+- `locks/nfse_download.lock` serializa a execucao entre usuarios.
 
 Regras atuais:
 
 - se houver `rate_limit` ativo, a UI desabilita o botao e o backend nao chama a API oficial
+- o fluxo normal usa `NFSE_SEARCH_MODE=cursor`, seguindo o NSU salvo sem sondagens amplas
+- o reset administrativo de NSU atualiza tanto o state legado quanto o cursor principal do banco
+- detalhes para operacao diaria: [GUIA_BLOQUEIO_CERTIFICADO_NFSE.md](GUIA_BLOQUEIO_CERTIFICADO_NFSE.md)
 
 ## NFSe API Transition (July 2026)
 
 - a API legada de geracao DANFSe sera descontinuada a partir de `2026-07-15`
-- a geracao local de PDF a partir do XML oficial agora e o comportamento primario e esperado
+- no download normal, PDF local a partir de XML fica desativado por padrao; o app salva PDF somente quando encontra um PDF oficial valido
 - o endpoint `/contribuintes` continua sendo usado para distribuicao sequencial por NSU; a descontinuacao afeta o fluxo legado de DANFSe/PDF, nao a distribuicao
 - os campos de CNPJ passaram a ser tratados como `string` em todo o sistema, preservando zeros a esquerda e futuros caracteres alfanumericos
 - o parser local suporta os novos campos de IBS/CBS e ajustes da Nota Tecnica 009, mantendo compatibilidade com o layout anterior
@@ -166,7 +173,7 @@ Regras atuais:
 3. `NfseService` valida periodo, tipo e formatos em cada ciclo seguro
 4. `NfseClient` consulta o mock local ou a API oficial por NSU
 5. o app interpreta os XMLs oficiais e separa `recebidas`, `emitidas` e `indefinido`
-6. XML e PDF sao salvos no storage; XML bruto tambem pode ir para `.cache/dfe_raw`
+6. XML e PDF oficiais sao salvos no storage; cache tecnico de XML bruto fica desativado por padrao
 7. a grade mostra somente o que ja foi salvo e filtrado localmente
 
 ## Recebidas vs emitidas
@@ -207,8 +214,8 @@ Regras:
 
 Padrao adotado:
 
-- `NFSE_<RECEBIDA|EMITIDA>_<AAAA-MM-DD>_<CNPJ_PRINCIPAL>_<NUMERO>_<IDENTIFICADOR>.xml`
-- `NFSE_<RECEBIDA|EMITIDA>_<AAAA-MM-DD>_<CNPJ_PRINCIPAL>_<NUMERO>_<IDENTIFICADOR>.pdf`
+- `XML_NFSE_<NUMERO>_<AAAA-MM-DD>_<CNPJ_PRINCIPAL>_<IDENTIFICADOR>.xml`
+- `PDF_NFSE_<NUMERO>_<AAAA-MM-DD>_<CNPJ_PRINCIPAL>_<IDENTIFICADOR>.pdf`
 
 Regras de normalizacao:
 
@@ -219,8 +226,9 @@ Regras de normalizacao:
 ## XML e PDF
 
 - o XML vem da distribuicao oficial quando disponivel
-- o PDF oficial ainda nao esta estavel no ambiente consultado
-- quando o PDF oficial nao vem, o app gera um PDF local simples a partir do XML salvo
+- o PDF oficial e tentado pelos endpoints DANFSe configurados/oficiais
+- quando o PDF oficial nao vem, o app nao salva um PDF inventado no download normal
+- a geracao local a partir de XML continua disponivel apenas para rotinas explicitas de regeneracao/recuperacao
 
 ## Mensagens da UI
 
@@ -261,8 +269,8 @@ Detalhes tecnicos continuam no log.
 5. escolha um periodo curto e use primeiro `Recebidas + XML`
 6. clique uma vez e aguarde o retorno completo da tela
 7. se houver `429`, respeite o horario informado no banner antes de tentar de novo
-8. confirme se o state foi atualizado em `.state/last_nsu_<cnpj>_recebidas_<ambiente>.json`
-9. so depois aumente lotes ou habilite XML+PDF juntos
+8. confirme se o state foi atualizado em `data/nfse_runtime/state/last_nsu_<cnpj>_recebidas_<ambiente>.json`
+9. so depois aumente lotes ou habilite XML+PDF juntos; mantenha `NFSE_GENERATE_PDF_FALLBACK=false` se o objetivo for somente o PDF oficial do portal/servico
 
 ## Testes automatizados
 

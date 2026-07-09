@@ -109,7 +109,7 @@
         <div class="guardrail-box">
             <span class="strip-label">PDFs salvos</span>
             <strong id="workerPdf">{{ worker_status.total_pdf or total_pdf }}</strong>
-            <small>Oficiais ou fallback</small>
+            <small>Arquivos oficiais obtidos</small>
         </div>
     </div>
 
@@ -208,9 +208,9 @@
             <small>Documentos lidos, mas ignorados pelo filtro</small>
         </div>
         <div class="guardrail-box">
-            <span class="strip-label">PDF fallback</span>
+            <span class="strip-label">PDF local</span>
             <strong id="resultFallback">0</strong>
-            <small>PDFs locais gerados a partir do XML oficial</small>
+            <small>Desativado no download normal</small>
         </div>
     </div>
 
@@ -360,6 +360,12 @@
     const initialGuardMessage = {{ (nfse_rate_limit_message or nfse_lock_message or "")|tojson }};
     const initialRateLimitUntil = {{ nfse_rate_limit_until.isoformat()|tojson if nfse_rate_limit_until else "null" }};
     const initialProgressMessage = {{ (nfse_progress_message or "")|tojson }};
+    const warningStates = new Set([
+        "NFSE_PROGRESS_PENDING_PERIOD",
+        "NFSE_PERIOD_SURPASSED_NO_MATCH",
+        "NFSE_SYNC_PARTIAL_BATCH_LIMIT_REACHED",
+        "NFSE_SYNC_CERTIFICATE_INACTIVITY_WARNING"
+    ]);
     let rateLimitBlockedUntil = initialRateLimitUntil ? new Date(initialRateLimitUntil) : null;
     let rateLimitTimer = null;
     let syncInFlight = false;
@@ -671,12 +677,6 @@
         resultOutside.textContent = String(data.documents_outside_period || 0);
         resultFallback.textContent = String(data.pdf_fallback_saved || 0);
         const summaryLines = Array.isArray(data.summary_lines) ? data.summary_lines : [];
-        const warningStates = new Set([
-            "NFSE_PROGRESS_PENDING_PERIOD",
-            "NFSE_PERIOD_SURPASSED_NO_MATCH",
-            "NFSE_SYNC_PARTIAL_BATCH_LIMIT_REACHED",
-            "NFSE_SYNC_CERTIFICATE_INACTIVITY_WARNING"
-        ]);
         const isProgressOnly = warningStates.has(data.sync_state);
         const isWarningState = !data.success || isProgressOnly;
         summaryDetails.className = isWarningState ? "sync-message sync-warning" : "sync-message sync-success";

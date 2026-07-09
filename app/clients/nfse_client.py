@@ -265,7 +265,7 @@ class NfseClient:
             self.batch_pause_ms = max(self.MIN_BATCH_PAUSE_MS, configured_batch_pause_ms)
         self.default_start_nsu = settings.get_nfse_base_nsu()
         self.stop_after_first_match = bool(getattr(settings, "nfse_stop_after_first_match", False))
-        self.search_mode = str(getattr(settings, "nfse_search_mode", "smart") or "smart").strip().lower()
+        self.search_mode = str(getattr(settings, "nfse_search_mode", "cursor") or "cursor").strip().lower()
         self.smart_search_max_calls = max(1, int(getattr(settings, "nfse_smart_search_max_calls", 15) or 15))
         self.rate_limit_default_seconds = max(
             1,
@@ -442,10 +442,7 @@ class NfseClient:
     def _download_pdf_by_access_key_sync(self, access_key: str) -> bytes | None:
         tested_urls = self._build_official_pdf_candidate_urls(access_key)
         if not tested_urls:
-            logger.warning(
-                "Estrategia A sem candidatos configurados para a chave %s. O PDF seguira para fallback local.",
-                access_key,
-            )
+            logger.warning("Estrategia A sem candidatos configurados para a chave %s.", access_key)
             return None
 
         try:
@@ -525,7 +522,7 @@ class NfseClient:
 
         logger.warning(
             "Nenhum endpoint candidato da estrategia A retornou DANFSe oficial para a chave %s. "
-            "O fluxo seguira para a representacao local a partir do XML oficial.",
+            "Nenhum PDF oficial sera salvo se o fallback local estiver desabilitado.",
             access_key,
         )
         return None
@@ -587,7 +584,7 @@ class NfseClient:
         configured_template = self.pdf_official_url_template.strip()
         if configured_template:
             return [configured_template.format(access_key=access_key)]
-        return [f"{self.danfse_base_url}/DANFSE/{access_key}"]
+        return [f"{self.danfse_base_url}/{access_key}"]
 
     @staticmethod
     def _extract_single_dfe_item(payload: dict[str, Any]) -> dict[str, Any] | None:
@@ -628,7 +625,7 @@ class NfseClient:
 
         effective_start_nsu = max(0, int(start_nsu or 0))
         if max_batches is None:
-            effective_max_batches = max(1, self.max_batches, self.manual_search_min_batches)
+            effective_max_batches = max(1, int(self.max_batches or 1))
         else:
             effective_max_batches = max(1, int(max_batches))
         search_attempts: list[dict[str, Any]] = []
@@ -650,11 +647,13 @@ class NfseClient:
                 )
                 estimated_start_nsu = 0
 
-            self._append_search_start(
-                search_plan,
-                start_nsu=estimated_start_nsu,
-                reason="date_estimate",
-            )
+            if estimated_start_nsu > 0:
+                search_plan = [(estimated_start_nsu, "date_estimate")]
+                self._append_search_start(
+                    search_plan,
+                    start_nsu=effective_start_nsu,
+                    reason="requested_start_nsu",
+                )
 
             anchor_nsu = estimated_start_nsu or effective_start_nsu or self._resolve_base_nsu_for_year(date_from.year)
             for offset in self.SEARCH_EXPANSION_OFFSETS:
@@ -754,6 +753,21 @@ class NfseClient:
                 result.docs_in_period,
                 result.adn_statuses,
             )
+
+            if (
+                result.stop_reason == "api_no_documents"
+                and not result.api_documents_found
+                and attempt_reason == "requested_start_nsu"
+                and attempt_start_nsu > 0
+            ):
+                primary_result = primary_result or result
+                chosen_result = chosen_result or result
+                logger.info(
+                    "Busca ADN encerrada sem expansao: o NSU solicitado %s nao retornou documentos. "
+                    "Evita tentativas vizinhas que aumentam risco de rate limit.",
+                    attempt_start_nsu,
+                )
+                break
 
             if primary_result is None:
                 primary_result = result
@@ -994,7 +1008,8 @@ class NfseClient:
                                 batch_scan.min_issue_date,
                                 batch_scan.max_issue_date,
                             )
-                        empty_filter_batches += 1
+                        else:
+                            empty_filter_batches += 1
 
                     batch_fully_after_period = bool(batch_scan.min_issue_date and batch_scan.min_issue_date.date() > date_to)
                     if batch_fully_after_period:
@@ -2116,7 +2131,7 @@ class NfseClient:
         pdf.setTitle(f"NFS-e {number} {entry_type}")
         pdf.setFillColorRGB(0, 0, 0)
         pdf.setFont("Helvetica-Bold", 16)
-        pdf.drawString(48, 790, "DANFSE / Representacao simplificada da NFS-e")
+        pdf.drawString(48, 790, "DANFSe / Representacao simplificada da NFS-e")
         pdf.setFont("Helvetica", 11)
         pdf.drawString(48, 762, f"NFS-e {number} {entry_type}")
         pdf.drawString(48, 738, "PDF gerado localmente a partir do XML oficial")

@@ -47,13 +47,16 @@ class Settings(BaseSettings):
     nfse_api_timeout_seconds: int = 30
     nfse_pdf_official_url_template: str = ""
     nfse_danfse_api_deprecated: bool = False
-    nfse_search_mode: str = "smart"
+    nfse_search_mode: str = "cursor"
     nfse_smart_search_max_calls: int = 15
-    nfse_real_max_batches: int = 100
+    nfse_real_max_batches: int = 1
     nfse_real_max_batches_per_cycle: int = 1
-    nfse_manual_search_min_batches: int = 100
+    nfse_manual_search_min_batches: int = 1
+    nfse_historical_recovery_enabled: bool = True
+    nfse_historical_recovery_max_batches: int = 150
+    nfse_historical_recovery_start_nsu: str = "0"
     nfse_real_max_docs_per_run: int = 500
-    nfse_max_empty_filter_batches: int = 15
+    nfse_max_empty_filter_batches: int = 3
     nfse_real_stop_after_batches_past_period: int = 5
     nfse_real_batch_pause_ms: int = 0
     nfse_real_start_nsu: str = ""
@@ -64,7 +67,7 @@ class Settings(BaseSettings):
     nfse_background_sync_enabled: bool = False
     nfse_sync_interval_seconds: int = 75
     nfse_stop_when_reach_target_period: bool = True
-    nfse_save_all_received_dfes: bool = True
+    nfse_save_all_received_dfes: bool = False
     nfse_rate_limit_default_seconds: int = Field(
         default=900,
         validation_alias=AliasChoices("NFSE_RATE_LIMIT_DEFAULT_SECONDS", "NFSE_RATE_LIMIT_FALLBACK_SECONDS"),
@@ -73,7 +76,7 @@ class Settings(BaseSettings):
     nfse_transient_retry_attempts: int = 2
     nfse_transient_retry_base_seconds: int = 2
     nfse_enable_pdf_fallback: bool = Field(
-        default=True,
+        default=False,
         validation_alias=AliasChoices("NFSE_ENABLE_PDF_FALLBACK", "NFSE_GENERATE_PDF_FALLBACK"),
     )
     nfse_collision_policy: str = "skip"
@@ -143,6 +146,13 @@ class Settings(BaseSettings):
     def get_nfse_base_nsu(self) -> int:
         """Return the configured base NSU used when smart lookup is unavailable."""
         candidate = str(self.nfse_base_nsu or "").strip()
+        if not candidate:
+            return 0
+        return max(0, int(candidate))
+
+    def get_nfse_historical_recovery_start_nsu(self) -> int:
+        """Return the NSU used for controlled historical period recovery."""
+        candidate = str(self.nfse_historical_recovery_start_nsu or "").strip()
         if not candidate:
             return 0
         return max(0, int(candidate))

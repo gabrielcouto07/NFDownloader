@@ -8,7 +8,7 @@ from pathlib import Path
 from app.clients.nfse_client import NfseBatchScan, NfseClient, NfseRateLimitError, NfseRemoteDocument
 from app.database import SessionLocal
 from app.models import NfseCursorState
-from app.schemas import SyncRequest
+from app.schemas import NsuResetRequest, SyncRequest
 from app.services.pdf_service import PdfResolution
 from app.services.nfse_service import NfseService
 from app.services.storage_service import SaveOutcome
@@ -60,6 +60,39 @@ def test_legacy_json_state_is_migrated_into_database_cursor():
     assert persisted is not None
     assert persisted.last_nsu == legacy_state.last_nsu
     assert cursor_state.last_consumed_nsu == "000000000000321"
+
+
+def test_manual_reset_updates_database_cursor():
+    settings.use_mock_sefaz = False
+    db = SessionLocal()
+    service = NfseService(db)
+    try:
+        service._save_cursor_progress(
+            query_type="recebidas",
+            last_consumed_nsu=5925,
+            last_batch_docs=6,
+            last_batch_min_date=datetime(2026, 7, 3, 9, 0),
+            last_batch_max_date=datetime(2026, 7, 9, 9, 0),
+            batches_processed=1,
+            documents_read=6,
+            documents_in_period=5,
+            stop_reason="matching_documents_found",
+            rate_limited=False,
+        )
+
+        response = service.reset_nsu_state(
+            NsuResetRequest(confirm=True, target_nsu="5917", tipo="recebidas")
+        )
+        start_nsu, source, _persisted, cursor_state = service._resolve_sequential_start_nsu("recebidas")
+    finally:
+        db.close()
+
+    assert response.success is True
+    assert response.current_nsu == "000000000005917"
+    assert start_nsu == 5917
+    assert source == "database_cursor"
+    assert cursor_state.last_consumed_nsu == "000000000005916"
+    assert cursor_state.last_stop_reason == "manual_reset"
 
 
 def test_inactivity_warning_when_cursor_is_stale():
@@ -230,3 +263,76 @@ async def test_pdf_rate_limit_does_not_interrupt_next_documents(monkeypatch):
     assert stats.pdf_rate_limited == 1
     assert stats.documents_failed == 0
     assert any("PDF bloqueado por rate limit (429)" in warning for warning in stats.warnings)
+
+
+async def test_persist_documents_refuses_anything_outside_requested_filters(monkeypatch):
+    db = SessionLocal()
+    service = NfseService(db)
+    saved_numbers: list[str] = []
+
+    documents = [
+        NfseRemoteDocument(
+            document_id="wanted",
+            number="10",
+            series=None,
+            issue_date=datetime(2026, 7, 5, 9, 0),
+            query_type="recebidas",
+            issuer_name="Fornecedor Certo",
+            issuer_cnpj="11111111000111",
+            recipient_name="Empresa",
+            recipient_cnpj="12345678000195",
+            nsu=10,
+        ),
+        NfseRemoteDocument(
+            document_id="wrong-date",
+            number="11",
+            series=None,
+            issue_date=datetime(2026, 6, 5, 9, 0),
+            query_type="recebidas",
+            issuer_name="Fornecedor Antigo",
+            issuer_cnpj="22222222000122",
+            recipient_name="Empresa",
+            recipient_cnpj="12345678000195",
+            nsu=11,
+        ),
+        NfseRemoteDocument(
+            document_id="wrong-type",
+            number="12",
+            series=None,
+            issue_date=datetime(2026, 7, 5, 9, 0),
+            query_type="emitidas",
+            issuer_name="Empresa",
+            issuer_cnpj="12345678000195",
+            recipient_name="Cliente",
+            recipient_cnpj="33333333000133",
+            nsu=12,
+        ),
+    ]
+
+    async def fake_persist_raw_cache(document, stats):
+        return None
+
+    async def fake_persist_xml(document, stats):
+        saved_numbers.append(document.number)
+        stats.xml_saved += 1
+
+    monkeypatch.setattr(service, "_persist_raw_cache", fake_persist_raw_cache)
+    monkeypatch.setattr(service, "_persist_xml", fake_persist_xml)
+
+    try:
+        stats = await service._persist_documents(
+            documents,
+            SyncRequest(
+                date_from=date(2026, 7, 1),
+                date_to=date(2026, 7, 10),
+                query_type="recebidas",
+                download_xml=True,
+                download_pdf=False,
+                search_text="Fornecedor Certo",
+            ),
+        )
+    finally:
+        db.close()
+
+    assert saved_numbers == ["10"]
+    assert stats.xml_saved == 1

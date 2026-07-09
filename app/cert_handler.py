@@ -137,19 +137,66 @@ class RuntimeCertificateManager:
         """Validate that runtime certificate files exist and are readable."""
         self.runtime_dir.mkdir(parents=True, exist_ok=True)
         state = self.runtime_state()
-        valid = (
+        files_valid = (
             state["cert_exists"]
             and state["key_exists"]
             and state["cert_readable"]
             and state["key_readable"]
         )
-        if valid:
-            logger.info(
-                "Arquivos runtime do certificado validados. cert=%s key=%s",
-                self.cert_path,
-                self.key_path,
+        if files_valid:
+            source_signature, source_error = self._current_source_signature()
+            state["source_matches"] = bool(source_signature and state.get("source_signature") == source_signature)
+            if source_signature:
+                state["current_source_signature"] = source_signature
+            if source_error:
+                state["valid"] = False
+                state["source_error"] = source_error
+                logger.warning(
+                    "Arquivos runtime do certificado existem, mas o PFX configurado nao esta disponivel. "
+                    "runtime_dir=%s cert_file=%s erro=%s",
+                    self.runtime_dir,
+                    self.handler.cert_file,
+                    source_error,
+                )
+                return state
+            if state["source_matches"]:
+                logger.info(
+                    "Arquivos runtime do certificado validados. cert=%s key=%s",
+                    self.cert_path,
+                    self.key_path,
+                )
+                state["valid"] = True
+                return state
+
+            logger.warning(
+                "Arquivos runtime do certificado estao desatualizados. runtime_dir=%s cert_file=%s rebuild_if_missing=%s",
+                self.runtime_dir,
+                self.handler.cert_file,
+                rebuild_if_missing,
             )
-            state["valid"] = True
+            if rebuild_if_missing:
+                self.prepare_runtime_certificate_files(force=True)
+                state = self.runtime_state()
+                rebuilt_valid = (
+                    state["cert_exists"]
+                    and state["key_exists"]
+                    and state["cert_readable"]
+                    and state["key_readable"]
+                    and state.get("source_signature") == source_signature
+                )
+                state["source_matches"] = rebuilt_valid
+                state["current_source_signature"] = source_signature
+                if rebuilt_valid:
+                    logger.info(
+                        "Arquivos runtime do certificado reconstruidos apos troca do PFX. cert=%s key=%s",
+                        self.cert_path,
+                        self.key_path,
+                    )
+                    state["valid"] = True
+                    state["rebuilt"] = True
+                    return state
+
+            state["valid"] = False
             return state
 
         logger.warning(
@@ -243,6 +290,12 @@ class RuntimeCertificateManager:
         stat = cert_path.stat()
         return f"{cert_path.resolve()}|{stat.st_size}|{stat.st_mtime_ns}"
 
+    def _current_source_signature(self) -> tuple[str | None, str | None]:
+        try:
+            return self._source_signature(), None
+        except OSError as exc:
+            return None, str(exc)
+
     @staticmethod
     def _is_readable(path: Path) -> bool:
         if not path.exists() or not path.is_file():
@@ -275,6 +328,7 @@ class CertificateHandler:
         self._private_key = None
         self._certificate = None
         self._ca_certs = []
+        self._loaded_source_signature = None
         self._runtime_manager = RuntimeCertificateManager(self, runtime_cert_dir=runtime_cert_dir)
 
     def validate(self) -> dict[str, Any]:
@@ -452,7 +506,12 @@ class CertificateHandler:
 
     def _load_certificate(self) -> None:
         """Load the PKCS#12 bundle into memory once."""
-        if self._certificate is not None and self._private_key is not None:
+        source_signature = self._source_signature()
+        if (
+            self._certificate is not None
+            and self._private_key is not None
+            and self._loaded_source_signature == source_signature
+        ):
             return
 
         cert_path = Path(self.cert_file)
@@ -470,6 +529,12 @@ class CertificateHandler:
         self._private_key = private_key
         self._certificate = certificate
         self._ca_certs = list(additional_certs or [])
+        self._loaded_source_signature = source_signature
+
+    def _source_signature(self) -> str:
+        cert_path = Path(self.cert_file)
+        stat = cert_path.stat()
+        return f"{cert_path.resolve()}|{stat.st_size}|{stat.st_mtime_ns}"
 
     def _validation_result(
         self,

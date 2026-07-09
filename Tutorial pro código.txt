@@ -42,6 +42,7 @@ Campos principais:
 - NFSE_API_BASE_URL
 - NFSE_API_TOKEN
 - NFSE_API_TIMEOUT_SECONDS
+- NFSE_SEARCH_MODE
 - NFSE_REAL_MAX_BATCHES
 - NFSE_REAL_MAX_BATCHES_PER_CYCLE
 - NFSE_REAL_MAX_DOCS_PER_RUN
@@ -65,6 +66,7 @@ Observacao importante:
 - NFSE_REAL_START_NSU vazio significa: continuar do next_nsu salvo no arquivo de state.
 - Use NFSE_REAL_START_NSU so como override explicito para teste.
 - Se NFSE_REAL_START_NSU estiver preenchido, trate como override manual perigoso.
+- NFSE_SEARCH_MODE=cursor e o modo seguro de producao: usa o cursor salvo e evita sondagens extras de NSU.
 
 5. Onde trocar filtros da tela
 - templates/index.html -> formulario principal
@@ -98,9 +100,9 @@ Regras:
 
 8. Padrao dos nomes dos arquivos
 - XML:
-  NFSE_<RECEBIDA|EMITIDA>_<AAAA-MM-DD>_<CNPJ_PRINCIPAL>_<NUMERO>_<IDENTIFICADOR>.xml
+  XML_NFSE_<NUMERO>_<AAAA-MM-DD>_<CNPJ_PRINCIPAL>_<IDENTIFICADOR>.xml
 - PDF:
-  NFSE_<RECEBIDA|EMITIDA>_<AAAA-MM-DD>_<CNPJ_PRINCIPAL>_<NUMERO>_<IDENTIFICADOR>.pdf
+  PDF_NFSE_<NUMERO>_<AAAA-MM-DD>_<CNPJ_PRINCIPAL>_<IDENTIFICADOR>.pdf
 
 Normalizacao:
 - sem acento
@@ -121,7 +123,8 @@ Normalizacao:
 10. XML e PDF
 - O XML real vem da distribuicao oficial quando presente.
 - O PDF oficial ainda pode nao estar disponivel no servico nacional consultado.
-- Nesses casos o app gera um PDF local simples a partir do XML salvo.
+- No download normal, se o PDF oficial nao vier, o app nao cria PDF local a partir do XML.
+- A geracao local continua disponivel apenas em rotinas explicitas de regeneracao/recuperacao.
 
 11. Regras mais importantes
 - O periodo usa DD/MM/AAAA
@@ -129,33 +132,35 @@ Normalizacao:
 - O periodo nao pode passar de 30 dias
 - O usuario precisa marcar XML ou PDF
 - Se marcar os dois, o app tenta salvar os dois
-- No modo real, o primeiro uso pode precisar de mais de um lote NSU para chegar no periodo pedido
+- No modo real, a consulta ainda usa NSU, mas deve comecar pela estimativa do periodo pedido e nao pelo historico inteiro
 - Depois de cada lote HTTP 200 o app salva last_nsu e next_nsu imediatamente
-- O periodo pedido orienta o progresso e o destaque; com NFSE_SAVE_ALL_RECEIVED_DFES=true, XMLs reais fora do periodo tambem podem ser salvos/cacheados
+- O periodo pedido e uma trava de salvamento: documento fora do tipo, periodo ou termo de busca nao deve ir para a pasta final
 - Se a API responder 429, o app grava cooldown em arquivo e nao tenta de novo ate o horario liberado
-- Se ja existir lock em J:\TI\teste\FiscalDownloader\NFSE\.locks\nfse_download.lock, outro usuario nao pode iniciar nova consulta
+- Se ja existir lock em data\nfse_runtime\locks\nfse_download.lock, outro usuario nao pode iniciar nova consulta
+- O guia operacional para usuarios fica em GUIA_BLOQUEIO_CERTIFICADO_NFSE.md
 
 12. State compartilhado e cooldown
 - Estado incremental:
-  - J:\TI\teste\FiscalDownloader\NFSE\.state\last_nsu_<cnpj>_<tipo>_<ambiente>.json
+  - data\nfse_runtime\state\last_nsu_<cnpj>_<tipo>_<ambiente>.json
 - Rate limit:
-  - J:\TI\teste\FiscalDownloader\NFSE\.state\rate_limit_<cnpj>_<ambiente>.json
+  - data\nfse_runtime\state\rate_limit_<cnpj>_<ambiente>.json
 - Lock compartilhado:
-  - J:\TI\teste\FiscalDownloader\NFSE\.locks\nfse_download.lock
+  - data\nfse_runtime\locks\nfse_download.lock
 
 Valores conservadores atuais para teste real:
+- NFSE_SEARCH_MODE=cursor
 - NFSE_REAL_MAX_BATCHES=1
 - NFSE_REAL_MAX_BATCHES_PER_CYCLE=1
 - NFSE_REAL_MAX_DOCS_PER_RUN=50
-- NFSE_MAX_EMPTY_FILTER_BATCHES=999
+- NFSE_MAX_EMPTY_FILTER_BATCHES=3
 - NFSE_REAL_BATCH_PAUSE_MS=0
 - NFSE_STOP_AFTER_FIRST_MATCH=false
 - NFSE_BACKGROUND_SYNC_ENABLED=true
 - NFSE_SYNC_INTERVAL_SECONDS=75
 - NFSE_STOP_WHEN_REACH_TARGET_PERIOD=true
-- NFSE_SAVE_ALL_RECEIVED_DFES=true
+- NFSE_SAVE_ALL_RECEIVED_DFES=false
 - NFSE_RATE_LIMIT_DEFAULT_SECONDS=900
-- NFSE_GENERATE_PDF_FALLBACK=true
+- NFSE_GENERATE_PDF_FALLBACK=false
 
 13. Mensagens operacionais esperadas
 - Periodo invalido

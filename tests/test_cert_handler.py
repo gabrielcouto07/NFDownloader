@@ -4,6 +4,7 @@ Tests for PKCS#12 certificate handling.
 
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import time
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -16,7 +17,7 @@ from app.cert_handler import CertificateHandler
 from app.clients.nfse_client import NfseClient, NfseSslError
 
 
-def _create_test_pfx(tmp_path: Path, password: str) -> Path:
+def _create_test_pfx(tmp_path: Path, password: str, *, owner_cnpj: str = "12345678000195") -> Path:
     private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     subject = issuer = x509.Name(
         [
@@ -25,7 +26,7 @@ def _create_test_pfx(tmp_path: Path, password: str) -> Path:
             x509.NameAttribute(NameOID.LOCALITY_NAME, "Belo Horizonte"),
             x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Empresa Teste LTDA"),
             x509.NameAttribute(NameOID.COMMON_NAME, "Empresa Teste LTDA"),
-            x509.NameAttribute(NameOID.SERIAL_NUMBER, "12345678000195"),
+            x509.NameAttribute(NameOID.SERIAL_NUMBER, owner_cnpj),
         ]
     )
 
@@ -114,6 +115,46 @@ def test_missing_runtime_files_trigger_automatic_rebuild(tmp_path):
     assert state["rebuilt"] is True
     assert cert_path.exists()
     assert key_path.exists()
+
+
+def test_runtime_certificate_rebuilds_when_source_pfx_changes(tmp_path):
+    password = "senha-segura"
+    pfx_path = _create_test_pfx(tmp_path, password, owner_cnpj="12345678000195")
+    runtime_dir = tmp_path / "runtime_certs"
+    handler = CertificateHandler(cert_file=str(pfx_path), cert_password=password, runtime_cert_dir=runtime_dir)
+
+    first_state = handler.prepare_runtime_certificate_files()
+    cert_path = runtime_dir / "client_cert.pem"
+    first_cert_blob = cert_path.read_bytes()
+
+    time.sleep(0.01)
+    _create_test_pfx(tmp_path, password, owner_cnpj="87654321000100")
+    state = handler.validate_runtime_certificate_files(rebuild_if_missing=True)
+
+    assert state["valid"] is True
+    assert state["rebuilt"] is True
+    assert state["source_matches"] is True
+    assert state["source_signature"] != first_state["source_signature"]
+    assert cert_path.read_bytes() != first_cert_blob
+    assert handler.validate()["subject_cnpj"] == "87654321000100"
+
+
+def test_existing_runtime_files_are_invalid_when_source_pfx_is_missing(tmp_path):
+    password = "senha-segura"
+    pfx_path = _create_test_pfx(tmp_path, password)
+    runtime_dir = tmp_path / "runtime_certs"
+    handler = CertificateHandler(cert_file=str(pfx_path), cert_password=password, runtime_cert_dir=runtime_dir)
+
+    handler.prepare_runtime_certificate_files()
+    pfx_path.unlink()
+
+    state = handler.validate_runtime_certificate_files(rebuild_if_missing=False)
+
+    assert state["valid"] is False
+    assert state["cert_exists"] is True
+    assert state["key_exists"] is True
+    assert state["source_matches"] is False
+    assert "source_error" in state
 
 
 def test_structured_ssl_error_is_raised_when_runtime_files_cannot_be_recreated(tmp_path, monkeypatch):

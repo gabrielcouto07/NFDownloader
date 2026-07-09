@@ -119,10 +119,10 @@ def test_official_pdf_candidate_url_matches_environment(original_nfse_settings):
     homol_client = NfseClient(use_mock=False, environment="homologacao")
 
     assert prod_client._build_official_pdf_candidate_urls("ABC123") == [
-        "https://adn.nfse.gov.br/danfse/DANFSE/ABC123"
+        "https://adn.nfse.gov.br/danfse/ABC123"
     ]
     assert homol_client._build_official_pdf_candidate_urls("ABC123") == [
-        "https://adn.producaorestrita.nfse.gov.br/danfse/DANFSE/ABC123"
+        "https://adn.producaorestrita.nfse.gov.br/danfse/ABC123"
     ]
 
 
@@ -188,6 +188,7 @@ async def test_get_nsu_for_date_uses_year_fallback_when_max_lookup_is_rate_limit
 
 async def test_list_documents_expands_search_after_initial_nsu_miss(monkeypatch, original_nfse_settings):
     client = NfseClient(use_mock=False)
+    client.search_mode = "smart"
     attempted_starts: list[int] = []
 
     monkeypatch.setattr(client.cert_handler, "validate", lambda: {"ok": True, "message": ""})
@@ -277,12 +278,13 @@ async def test_list_documents_expands_search_after_initial_nsu_miss(monkeypatch,
     assert result.docs_in_period == 1
     assert result.search_warning_code is None
     assert result.state_last_nsu == 400_000_000_000_123
-    assert attempted_starts[:2] == [0, 400_000_000_000_000]
-    assert [attempt["start_nsu"] for attempt in result.search_attempts[:2]] == [0, 400_000_000_000_000]
+    assert attempted_starts[0] == 400_000_000_000_000
+    assert [attempt["start_nsu"] for attempt in result.search_attempts[:1]] == [400_000_000_000_000]
 
 
 async def test_list_documents_returns_clean_no_documents_when_all_attempts_are_empty(monkeypatch, original_nfse_settings):
     client = NfseClient(use_mock=False)
+    client.search_mode = "smart"
     attempted_starts: list[int] = []
 
     monkeypatch.setattr(client.cert_handler, "validate", lambda: {"ok": True, "message": ""})
@@ -322,10 +324,10 @@ async def test_list_documents_returns_clean_no_documents_when_all_attempts_are_e
     assert result.docs_in_period == 0
     assert result.search_warning_code is None
     assert len(result.search_attempts) >= 2
-    assert attempted_starts[0] == 0
+    assert attempted_starts[0] == 350_000_000_000_000
 
 
-async def test_list_documents_continues_forward_when_period_has_not_been_reached(monkeypatch, original_nfse_settings):
+async def test_list_documents_does_not_expand_after_requested_nsu_has_no_documents(monkeypatch, original_nfse_settings):
     client = NfseClient(use_mock=False)
     attempted_starts: list[int] = []
 
@@ -424,8 +426,8 @@ async def test_list_documents_continues_forward_when_period_has_not_been_reached
         start_nsu=350_000_000_000_003,
     )
 
-    assert result.docs_in_period == 1
+    assert result.docs_in_period == 0
     assert result.search_warning_code is None
-    assert 5100 in attempted_starts
-    assert result.state_last_nsu == 5600
-    assert any(attempt["reason"].startswith("period_not_reached_continuation_") for attempt in result.search_attempts)
+    assert attempted_starts == [350_000_000_000_003]
+    assert result.state_last_nsu == 350_000_000_000_003
+    assert all(not attempt["reason"].startswith("search_expansion_") for attempt in result.search_attempts)

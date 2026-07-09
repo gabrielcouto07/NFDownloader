@@ -107,11 +107,11 @@ async def lifespan(_: FastAPI):
     )
     logger.warning(
         "[STARTUP] DANFSe legacy API scheduled for discontinuation on 2026-07-15. "
-        "Local PDF generation from XML will become the primary path."
+        "Normal downloads save only official PDF payloads unless local fallback is explicitly enabled."
     )
     write_startup_log(
         "[STARTUP] DANFSe legacy API scheduled for discontinuation on 2026-07-15. "
-        "Local PDF generation from XML will become the primary path.",
+        "Normal downloads save only official PDF payloads unless local fallback is explicitly enabled.",
         settings,
     )
 
@@ -215,9 +215,9 @@ def create_app() -> FastAPI:
             "danfse_api_deprecated": settings.is_nfse_danfse_api_deprecated(),
             "danfse_hard_dependency": False,
             "pdf_generation_mode": (
-                "local_primary"
-                if settings.is_nfse_danfse_api_deprecated()
-                else "transition_prefers_local_xml"
+                "official_only"
+                if not settings.nfse_enable_pdf_fallback
+                else "official_with_local_fallback"
             ),
             "sefaz_tp_amb": settings.get_sefaz_tp_amb(),
             "storage_path": str(settings.get_storage_base_path()),

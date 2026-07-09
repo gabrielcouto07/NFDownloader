@@ -31,7 +31,7 @@ def test_storage_service_uses_final_filename_pattern(isolated_runtime):
 
     outcome = storage.save_xml(_document(), "<NFSe />")
 
-    assert outcome.path.name == "2026-06-15_11111111000111_NFSE_789_78901234.xml"
+    assert outcome.path.name == "XML_NFSE_789_2026-06-15_11111111000111_78901234.xml"
     assert "RECEBIDAS" in str(outcome.path)
     assert "XML" in str(outcome.path)
     assert "\\2026\\" not in str(outcome.path)
@@ -49,7 +49,7 @@ def test_storage_service_suffix_policy_creates_numbered_collision_file(isolated_
 
     assert first.saved is True
     assert second.saved is True
-    assert second.path.name == "2026-06-15_11111111000111_NFSE_789_78901234_2.xml"
+    assert second.path.name == "XML_NFSE_789_2026-06-15_11111111000111_78901234_2.xml"
 
 
 def test_storage_manager_rejects_pdf_string_content(tmp_path):

@@ -15,7 +15,7 @@ from reportlab.lib.pagesizes import A4
 from reportlab.lib.units import mm
 from reportlab.pdfgen import canvas
 
-from app.clients.nfse_client import NfseClient, NfseRemoteDocument
+from app.clients.nfse_client import NfseClient, NfseRateLimitError, NfseRemoteDocument
 from app.config import settings
 from app.services.nfse_parser import NfseXmlParser, ParsedNfseXml
 from app.utils import db_now, logger
@@ -79,6 +79,8 @@ class PdfService:
         if document.access_key and not danfse_api_deprecated:
             try:
                 official_pdf = await client.download_pdf_by_access_key(document.access_key)
+            except NfseRateLimitError:
+                raise
             except Exception as exc:
                 official_pdf = None
                 logger.warning("Falha ao baixar PDF oficial. chave=%s erro=%s", document.access_key, exc)
@@ -137,13 +139,17 @@ class PdfService:
                 )
         elif danfse_api_deprecated:
             logger.info(
-                "DANFSe legado ignorado para NSU=%s. Local PDF generation from XML is the primary path.",
+                "DANFSe legado ignorado para NSU=%s. PDF local sera usado somente se o fallback estiver habilitado.",
                 document.nsu,
             )
 
         if not settings.nfse_enable_pdf_fallback:
-            logger.warning("PDF unavailable for NSU=%s. No file will be created.", document.nsu)
-            return PdfResolution(content=None, used_fallback=False, source="none")
+            warning = (
+                f"PDF oficial nao disponivel para a NFS-e {document.number}. "
+                "O PDF local a partir do XML esta desabilitado, entao nenhum PDF foi salvo."
+            )
+            logger.warning("%s NSU=%s", warning, document.nsu)
+            return PdfResolution(content=None, used_fallback=False, source="none", warning=warning)
 
         xml_content = document.xml_content
         if not xml_content and document.access_key:
