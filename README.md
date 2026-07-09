@@ -198,10 +198,10 @@ Arquivo principal:
 
 Estrutura final:
 
-- `NFSE/RECEBIDAS/XML/AAAA/MM`
-- `NFSE/RECEBIDAS/PDF/AAAA/MM`
-- `NFSE/EMITIDAS/XML/AAAA/MM`
-- `NFSE/EMITIDAS/PDF/AAAA/MM`
+- `NFSE/RECEBIDAS/XML`
+- `NFSE/RECEBIDAS/PDF`
+- `NFSE/EMITIDAS/XML`
+- `NFSE/EMITIDAS/PDF`
 
 Regras:
 
@@ -214,14 +214,56 @@ Regras:
 
 Padrao adotado:
 
-- `XML_NFSE_<NUMERO>_<AAAA-MM-DD>_<CNPJ_PRINCIPAL>_<IDENTIFICADOR>.xml`
-- `PDF_NFSE_<NUMERO>_<AAAA-MM-DD>_<CNPJ_PRINCIPAL>_<IDENTIFICADOR>.pdf`
+- `NFSE-XML-<AAAA-MM-DD>-<NUMERO>-<TOMADOR>.xml`
+- `NFSE-PDF-<AAAA-MM-DD>-<NUMERO>-<TOMADOR>.pdf`
 
 Regras de normalizacao:
 
 - sem acentos
-- sem espacos
+- espacos do tomador viram `_`
 - sem caracteres invalidos do Windows
+- nome do tomador em maiusculas, limitado a 30 caracteres
+
+## ⚙️ Como alterar a pasta de destino dos downloads
+
+O destino dos downloads e controlado pelo arquivo `.env`. Se o `.env` nao for usado, o valor padrao fica em `app/config.py`.
+
+A variavel principal e:
+
+```env
+XML_STORAGE_DIR=J:\TI\teste\FiscalDownloader
+```
+
+Nao existem variaveis separadas para XML e PDF no fluxo atual; as duas pastas sao derivadas de `XML_STORAGE_DIR`.
+
+O app usa essa pasta como raiz e salva automaticamente em:
+
+- XML recebidas: `XML_STORAGE_DIR\NFSE\RECEBIDAS\XML`
+- PDF recebidas: `XML_STORAGE_DIR\NFSE\RECEBIDAS\PDF`
+- XML emitidas: `XML_STORAGE_DIR\NFSE\EMITIDAS\XML`
+- PDF emitidas: `XML_STORAGE_DIR\NFSE\EMITIDAS\PDF`
+
+Passo a passo:
+
+1. Feche o app ou pare o servidor.
+2. Abra o arquivo `.env`.
+3. Altere a linha `XML_STORAGE_DIR=` para a pasta desejada.
+4. No Windows, voce pode usar um caminho de unidade mapeada, por exemplo:
+
+```env
+XML_STORAGE_DIR=J:\TI\FiscalDownloader
+```
+
+5. Para rede/VM, prefira caminho UNC, porque a letra do drive pode mudar entre maquinas:
+
+```env
+XML_STORAGE_DIR=\\server\share\FiscalDownloader
+```
+
+6. Confirme que a pasta ja existe e que o usuario do Windows tem permissao de leitura e escrita.
+7. Inicie o app novamente.
+
+As pastas devem existir antes do uso; o app nao cria unidade de rede, compartilhamento do Windows nem letra mapeada. Em ambiente de VM, a letra `J:` pode nao existir mesmo quando funciona no computador local; por isso o caminho UNC costuma ser mais seguro.
 
 ## XML e PDF
 

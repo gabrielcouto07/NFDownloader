@@ -6,8 +6,8 @@ from datetime import datetime
 import pytest
 
 from app.clients.nfse_client import NfseRemoteDocument
-from app.config import settings
 from app.services.storage_service import StorageService
+from app.utils import build_file_name, file_already_exists_on_disk
 
 
 def _document() -> NfseRemoteDocument:
@@ -31,25 +31,38 @@ def test_storage_service_uses_final_filename_pattern(isolated_runtime):
 
     outcome = storage.save_xml(_document(), "<NFSe />")
 
-    assert outcome.path.name == "XML_NFSE_789_2026-06-15_11111111000111_78901234.xml"
+    assert outcome.path.name == "NFSE-XML-2026-06-15-789-EMPRESA_TOMADORA.xml"
     assert "RECEBIDAS" in str(outcome.path)
     assert "XML" in str(outcome.path)
     assert "\\2026\\" not in str(outcome.path)
 
 
-def test_storage_service_suffix_policy_creates_numbered_collision_file(isolated_runtime):
-    original_policy = settings.nfse_collision_policy
-    settings.nfse_collision_policy = "suffix"
-    try:
-        storage = StorageService()
-        first = storage.save_xml(_document(), "<NFSe>1</NFSe>")
-        second = storage.save_xml(_document(), "<NFSe>2</NFSe>")
-    finally:
-        settings.nfse_collision_policy = original_policy
+def test_storage_service_skips_existing_file_by_number_token(isolated_runtime):
+    storage = StorageService()
+    first = storage.save_xml(_document(), "<NFSe>1</NFSe>")
+    second = storage.save_xml(_document(), "<NFSe>2</NFSe>")
 
     assert first.saved is True
-    assert second.saved is True
-    assert second.path.name == "XML_NFSE_789_2026-06-15_11111111000111_78901234_2.xml"
+    assert second.already_exists is True
+    assert second.path == first.path
+
+
+def test_build_file_name_sanitizes_tomador_and_long_number():
+    filename = build_file_name(
+        "pdf",
+        "2026-07-09",
+        "1234567890123456789012345678901234567890",
+        "Clínica São Gabriel Ltda. & Filhos",
+    )
+
+    assert filename == "NFSE-PDF-2026-07-09-123456789012345-CLINICA_SAO_GABRIEL_LTDA_FILHO.pdf"
+
+
+def test_file_already_exists_on_disk_scans_filename(tmp_path):
+    (tmp_path / "NFSE-XML-2026-07-09-789-EMPRESA.xml").write_text("<xml />", encoding="utf-8")
+
+    assert file_already_exists_on_disk(tmp_path, "2026-07-09-789") is True
+    assert file_already_exists_on_disk(tmp_path, "999") is False
 
 
 def test_storage_manager_rejects_pdf_string_content(tmp_path):

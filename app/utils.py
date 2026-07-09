@@ -9,6 +9,7 @@ import getpass
 import logging
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+import re
 import socket
 from typing import Any
 import unicodedata
@@ -199,6 +200,62 @@ def sanitize_filename(filename: str) -> str:
         filename = filename.replace(char, "_")
     filename = filename.replace(" ", "_")
     return filename[:200]
+
+
+def _ascii_text(value: str | None) -> str:
+    normalized = unicodedata.normalize("NFKD", str(value or ""))
+    return normalized.encode("ascii", "ignore").decode("ascii")
+
+
+def _sanitize_tomador_name(tomador: str | None) -> str:
+    candidate = _ascii_text(tomador).upper()
+    candidate = re.sub(r"[^A-Z0-9 ]+", " ", candidate)
+    candidate = re.sub(r"\s+", " ", candidate).strip()
+    if not candidate:
+        return "SEM_TOMADOR"
+    return candidate.replace(" ", "_")[:30]
+
+
+def _sanitize_nfse_number(numero: str | None) -> str:
+    candidate = _ascii_text(numero).upper()
+    candidate = re.sub(r"[^A-Z0-9]+", "", candidate)
+    if not candidate:
+        return "SEM_NUMERO"
+    if len(candidate) > 30:
+        return candidate[:15]
+    return candidate
+
+
+def build_file_name(tipo: str, data_emissao: str, numero: str, tomador: str) -> str:
+    """Build the human-readable final NFS-e XML/PDF filename."""
+    normalized_tipo = str(tipo or "").strip().upper()
+    if normalized_tipo not in {"XML", "PDF"}:
+        normalized_tipo = "XML"
+
+    date_text = str(data_emissao or "").strip()
+    try:
+        date_text = parse_date_input(date_text).isoformat() if date_text else "SEM_DATA"
+    except ValueError:
+        date_text = _ascii_text(date_text)[:10] or "SEM_DATA"
+
+    number_text = _sanitize_nfse_number(numero)
+    tomador_text = _sanitize_tomador_name(tomador)
+    extension = normalized_tipo.lower()
+    return sanitize_filename(f"NFSE-{normalized_tipo}-{date_text}-{number_text}-{tomador_text}.{extension}")
+
+
+def file_already_exists_on_disk(folder: Path, nfse_key: str) -> bool:
+    """Return True when a target folder already contains a file whose name includes the NFS-e key."""
+    key = sanitize_filename(str(nfse_key or "").strip())
+    if not key or not folder.exists() or not folder.is_dir():
+        return False
+
+    normalized_key = key.upper()
+    try:
+        return any(normalized_key in candidate.name.upper() for candidate in folder.iterdir() if candidate.is_file())
+    except OSError as exc:
+        logger.warning("Nao foi possivel verificar arquivos existentes em disco. pasta=%s erro=%s", folder, exc)
+        return False
 
 
 def get_runtime_identity() -> str:

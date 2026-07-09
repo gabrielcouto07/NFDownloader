@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from app.config import settings
 from app.services.pdf_service import validate_pdf_bytes, validate_pdf_file
-from app.utils import clean_cnpj, logger, sanitize_filename
+from app.utils import build_file_name, file_already_exists_on_disk, logger, sanitize_filename
 
 if TYPE_CHECKING:
     from app.clients.nfse_client import NfseRemoteDocument
@@ -525,6 +525,22 @@ class StorageService:
         filename = self._build_filename(document=document, file_format=file_format)
         content_hash = hashlib.sha256(payload).hexdigest()
         target_path = directory / filename
+        existing_path = self._find_existing_nfse_file(directory, document)
+        if existing_path is not None:
+            logger.info(
+                "Arquivo ja existe em disco, skip. formato=%s nsu=%s numero=%s caminho=%s",
+                file_format,
+                document.nsu,
+                document.number,
+                existing_path,
+            )
+            return SaveOutcome(
+                status="already_exists",
+                path=existing_path,
+                content_hash=self._hash_file(existing_path),
+                size_bytes=existing_path.stat().st_size,
+                message="Arquivo ja existe em disco, skip.",
+            )
 
         if target_path.exists():
             existing_hash = self._hash_file(target_path)
@@ -567,6 +583,21 @@ class StorageService:
         filename = self._build_filename(document=document, file_format="PDF")
         target_path = directory / filename
         content_hash = hashlib.sha256(payload).hexdigest()
+        existing_path = self._find_existing_nfse_file(directory, document)
+        if existing_path is not None:
+            logger.info(
+                "Arquivo ja existe em disco, skip. formato=PDF nsu=%s numero=%s caminho=%s",
+                document.nsu,
+                document.number,
+                existing_path,
+            )
+            return SaveOutcome(
+                status="already_exists",
+                path=existing_path,
+                content_hash=self._hash_file(existing_path),
+                size_bytes=existing_path.stat().st_size,
+                message="Arquivo ja existe em disco, skip.",
+            )
 
         if target_path.exists():
             existing_validation = validate_pdf_file(target_path)
@@ -628,19 +659,48 @@ class StorageService:
     @staticmethod
     def _build_filename(document: "NfseRemoteDocument", file_format: str) -> str:
         issue_date = document.issue_date.strftime("%Y-%m-%d")
-        principal_cnpj = clean_cnpj(
-            document.issuer_cnpj if document.query_type == "recebidas" else document.recipient_cnpj or ""
-        ) or "SEM_CNPJ"
-        number_part = sanitize_filename(str(document.number or f"NSU{document.nsu or document.document_id or 'SEM_NUMERO'}"))
-        key_part = ""
-        if document.access_key:
-            key_part = f"_{sanitize_filename(str(document.access_key)[-8:])}"
-        elif document.nsu is not None:
-            key_part = f"_NSU{document.nsu}"
+        number = document.number or document.access_key or f"NSU{document.nsu or document.document_id or 'SEM_NUMERO'}"
+        return build_file_name(file_format, issue_date, str(number), document.recipient_name or "")
 
-        suffix = f".{file_format.lower()}"
-        stem = sanitize_filename(f"{file_format.upper()}_NFSE_{number_part}_{issue_date}_{principal_cnpj}{key_part}")
-        return f"{stem[: max(1, 200 - len(suffix))]}{suffix}"
+    def _find_existing_nfse_file(self, directory: Path, document: "NfseRemoteDocument") -> Path | None:
+        for token in self._document_existing_tokens(document):
+            if not file_already_exists_on_disk(directory, token):
+                continue
+            existing = self._find_first_file_containing(directory, token)
+            if existing is not None:
+                return existing
+        return None
+
+    @classmethod
+    def _document_existing_tokens(cls, document: "NfseRemoteDocument") -> list[str]:
+        issue_date = document.issue_date.strftime("%Y-%m-%d")
+        number = sanitize_filename(str(document.number or "")).strip("_")
+        tokens: list[str] = []
+        if number:
+            tokens.append(f"{issue_date}-{number}")
+            if len(number) >= 3:
+                tokens.append(number)
+        if document.access_key:
+            key = sanitize_filename(str(document.access_key))
+            tokens.append(key)
+            if len(key) > 8:
+                tokens.append(key[-8:])
+        if not tokens and document.nsu is not None:
+            tokens.append(str(document.nsu))
+        return [token for index, token in enumerate(tokens) if token and token not in tokens[:index]]
+
+    @staticmethod
+    def _find_first_file_containing(directory: Path, token: str) -> Path | None:
+        normalized_token = sanitize_filename(str(token or "")).upper()
+        if not normalized_token:
+            return None
+        try:
+            for candidate in directory.iterdir():
+                if candidate.is_file() and normalized_token in candidate.name.upper():
+                    return candidate
+        except OSError as exc:
+            logger.warning("Nao foi possivel listar pasta para verificar duplicidade. pasta=%s erro=%s", directory, exc)
+        return None
 
     @staticmethod
     def _looks_like_nfse_document(candidate: Any) -> bool:

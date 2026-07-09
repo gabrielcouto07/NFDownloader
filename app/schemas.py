@@ -65,6 +65,18 @@ class AppStateResponse(BaseModel):
     nsu_inconsistent: bool
 
 
+class NfseProcessResult(BaseModel):
+    """Per-NFS-e persistence result returned to the frontend."""
+
+    nfse_key: str
+    numero: str
+    tomador: str
+    data_emissao: str
+    xml_status: str
+    pdf_status: str
+    pdf_unavailable_reason: Optional[str] = None
+
+
 class SyncResponse(BaseModel):
     """Manual sync API response."""
 
@@ -114,6 +126,7 @@ class SyncResponse(BaseModel):
     progress_status: Optional[str] = None
     progress_message: Optional[str] = None
     summary_lines: list[str] = Field(default_factory=list)
+    nfse_results: list[NfseProcessResult] = Field(default_factory=list)
 
 
 class NsuResetRequest(BaseModel):

@@ -251,7 +251,7 @@ def test_saved_nfse_filenames_are_normalized_and_predictable(client):
     documents_payload = documents_response.json()
     assert documents_payload["total"] >= 1
     first_file = documents_payload["documents"][0]["file_name"]
-    assert first_file.startswith("XML_NFSE_")
+    assert first_file.startswith("NFSE-XML-")
     assert first_file.endswith(".xml")
     assert " " not in first_file
     assert "á" not in first_file.lower()
@@ -275,6 +275,9 @@ def test_second_sync_skips_existing_files(client):
     second_payload = second.json()
     assert second_payload["documents_saved"] == 0
     assert second_payload["documents_skipped"] == 6
+    assert len(second_payload["nfse_results"]) == 3
+    assert {item["xml_status"] for item in second_payload["nfse_results"]} == {"already_existed"}
+    assert {item["pdf_status"] for item in second_payload["nfse_results"]} == {"already_existed"}
     assert "ja estavam salvos" in second_payload["message"]
 
 
@@ -599,8 +602,23 @@ def test_historical_recovery_finds_older_period_without_moving_cursor_back(clien
 
     async def fake_persist_documents(self, documents, filters):
         assert documents == [older_document]
-        xml_path = storage_manager.get_root_path() / "RECEBIDAS" / "XML" / "XML_NFSE_20260601.xml"
-        return PersistStats(xml_saved=1, saved_paths=[xml_path], xml_paths=[xml_path])
+        xml_path = storage_manager.get_root_path() / "RECEBIDAS" / "XML" / "NFSE-XML-2026-06-01-900-EMPRESA.xml"
+        return PersistStats(
+            xml_saved=1,
+            saved_paths=[xml_path],
+            xml_paths=[xml_path],
+            nfse_results=[
+                {
+                    "nfse_key": older_document.access_key or older_document.number,
+                    "numero": older_document.number,
+                    "tomador": older_document.recipient_name or "SEM_TOMADOR",
+                    "data_emissao": "2026-06-01",
+                    "xml_status": "new",
+                    "pdf_status": "unavailable",
+                    "pdf_unavailable_reason": "PDF nao solicitado nesta execucao.",
+                }
+            ],
+        )
 
     monkeypatch.setattr("app.clients.nfse_client.NfseClient.list_documents", fake_list_documents)
     monkeypatch.setattr("app.services.nfse_service.NfseService._persist_documents", fake_persist_documents)
@@ -621,6 +639,7 @@ def test_historical_recovery_finds_older_period_without_moving_cursor_back(clien
     assert payload["success"] is True
     assert payload["documents_found"] == 1
     assert payload["xml_saved"] == 1
+    assert payload["nfse_results"][0]["xml_status"] == "new"
     assert attempted_starts == [101, 0]
     assert payload["last_nsu"] == "100"
     assert payload["next_nsu"] == "101"

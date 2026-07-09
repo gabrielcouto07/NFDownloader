@@ -455,7 +455,7 @@
     function updateSyncButtonState() {
         syncButton.disabled = syncInFlight || isRateLimitActive() || queryInProgressNotice;
         if (syncInFlight) {
-            syncButton.textContent = "Consultando...";
+            syncButton.textContent = "Baixando... aguarde";
             return;
         }
         if (isRateLimitActive()) {
@@ -643,6 +643,89 @@
         progressSummary.textContent = progressMessage;
     }
 
+    function escapeHtml(value) {
+        return String(value ?? "")
+            .replaceAll("&", "&amp;")
+            .replaceAll("<", "&lt;")
+            .replaceAll(">", "&gt;")
+            .replaceAll('"', "&quot;")
+            .replaceAll("'", "&#039;");
+    }
+
+    function countByStatus(results, field, status) {
+        return results.filter((item) => item[field] === status).length;
+    }
+
+    function statusLabel(status) {
+        const labels = {
+            new: "Novo",
+            already_existed: "Ja existia",
+            unavailable: "Indisponivel",
+            rejected: "Rejeitado",
+            error: "Erro"
+        };
+        return labels[status] || status || "---";
+    }
+
+    function renderDetailedDownloadReport(data) {
+        const results = Array.isArray(data.nfse_results) ? data.nfse_results : [];
+        const summaryLines = Array.isArray(data.summary_lines) ? data.summary_lines : [];
+        const isProgressOnly = warningStates.has(data.sync_state);
+        const isWarningState = !data.success || isProgressOnly;
+        summaryDetails.className = isWarningState ? "sync-message sync-warning" : "sync-message sync-success";
+
+        if (!results.length) {
+            summaryDetails.textContent = summaryLines.length
+                ? summaryLines.join(" | ")
+                : (data.success ? (data.message || "Sem resumo detalhado.") : buildSyncErrorMessage(data));
+            return;
+        }
+
+        const xmlNew = countByStatus(results, "xml_status", "new");
+        const xmlExisting = countByStatus(results, "xml_status", "already_existed");
+        const xmlError = countByStatus(results, "xml_status", "error");
+        const pdfNew = countByStatus(results, "pdf_status", "new");
+        const pdfExisting = countByStatus(results, "pdf_status", "already_existed");
+        const pdfUnavailable = countByStatus(results, "pdf_status", "unavailable");
+        const pdfRejected = countByStatus(results, "pdf_status", "rejected");
+        const pdfError = countByStatus(results, "pdf_status", "error");
+
+        const rows = results.map((item) => `
+            <tr>
+                <td>${escapeHtml(item.data_emissao)}</td>
+                <td>${escapeHtml(item.numero)}</td>
+                <td>${escapeHtml(item.tomador || "SEM_TOMADOR")}</td>
+                <td>${escapeHtml(statusLabel(item.xml_status))}</td>
+                <td>${escapeHtml(statusLabel(item.pdf_status))}</td>
+                <td>${escapeHtml(item.pdf_unavailable_reason || "")}</td>
+            </tr>
+        `).join("");
+
+        summaryDetails.innerHTML = `
+            <div><strong>${results.length} NFS-e encontradas para o periodo selecionado.</strong></div>
+            <div>XML: ${xmlNew} novo(s) | ${xmlExisting} ja existia(m) | ${xmlError} erro(s)</div>
+            <div>PDF: ${pdfNew} novo(s) | ${pdfExisting} ja existia(m) | ${pdfUnavailable} indisponivel(is) | ${pdfRejected} rejeitado(s) | ${pdfError} erro(s)</div>
+            <details class="result-detail-table">
+                <summary>Ver detalhes por NFS-e</summary>
+                <div class="table-shell">
+                    <table class="documents-table">
+                        <thead>
+                            <tr>
+                                <th>Data</th>
+                                <th>Numero</th>
+                                <th>Tomador</th>
+                                <th>XML</th>
+                                <th>PDF</th>
+                                <th>Motivo</th>
+                            </tr>
+                        </thead>
+                        <tbody>${rows}</tbody>
+                    </table>
+                </div>
+            </details>
+        `;
+    }
+
     function renderWorkerStatus(data) {
         if (!data) return;
         workerStatus.textContent = data.status || "pronto";
@@ -676,13 +759,7 @@
         resultBatches.textContent = String(data.batches_processed || 0);
         resultOutside.textContent = String(data.documents_outside_period || 0);
         resultFallback.textContent = String(data.pdf_fallback_saved || 0);
-        const summaryLines = Array.isArray(data.summary_lines) ? data.summary_lines : [];
-        const isProgressOnly = warningStates.has(data.sync_state);
-        const isWarningState = !data.success || isProgressOnly;
-        summaryDetails.className = isWarningState ? "sync-message sync-warning" : "sync-message sync-success";
-        summaryDetails.textContent = summaryLines.length
-            ? summaryLines.join(" | ")
-            : (data.success ? (data.message || "Sem resumo detalhado.") : buildSyncErrorMessage(data));
+        renderDetailedDownloadReport(data);
         updateProgressSummary(data);
     }
 

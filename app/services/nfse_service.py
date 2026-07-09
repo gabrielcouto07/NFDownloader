@@ -51,6 +51,13 @@ class PersistStats:
     xml_paths: list[Path] = field(default_factory=list)
     pdf_paths: list[Path] = field(default_factory=list)
     pdf_strategy_labels: set[str] = field(default_factory=set)
+    xml_existing: int = 0
+    pdf_existing: int = 0
+    xml_errors: int = 0
+    pdf_unavailable: int = 0
+    pdf_rejected: int = 0
+    pdf_errors: int = 0
+    nfse_results: list[dict[str, str | None]] = field(default_factory=list)
 
     @property
     def documents_saved(self) -> int:
@@ -663,6 +670,7 @@ class NfseService:
                 progress_status=latest_progress_state.status if latest_progress_state else None,
                 progress_message=self._progress_status_message(latest_progress_state) if latest_progress_state else None,
                 summary_lines=summary_lines,
+                nfse_results=stats.nfse_results,
             )
         finally:
             if network_lock is not None:
@@ -902,11 +910,48 @@ class NfseService:
                     f"NSU {document.nsu or document.document_id} salvo apenas em cache: classificacao indefinida."
                 )
                 continue
+            result = self._build_nfse_result(document)
             if filters.download_xml:
-                await self._persist_xml(document, stats)
+                xml_result = await self._persist_xml(document, stats)
+                self._apply_status_result(result, "xml", xml_result)
+            else:
+                result["xml_status"] = "already_existed"
             if filters.download_pdf:
-                await self._persist_pdf(document, stats)
+                pdf_result = await self._persist_pdf(document, stats)
+                self._apply_status_result(result, "pdf", pdf_result)
+            else:
+                result["pdf_status"] = "unavailable"
+                result["pdf_unavailable_reason"] = "PDF nao solicitado nesta execucao."
+                stats.pdf_unavailable += 1
+            stats.nfse_results.append(result)
         return stats
+
+    def _build_nfse_result(self, document: NfseRemoteDocument) -> dict[str, str | None]:
+        nfse_key = str(document.access_key or document.number or document.nsu or document.document_id or "")
+        return {
+            "nfse_key": nfse_key,
+            "numero": str(document.number or nfse_key[:15] or "SEM_NUMERO"),
+            "tomador": document.recipient_name or "SEM_TOMADOR",
+            "data_emissao": document.issue_date.strftime("%Y-%m-%d"),
+            "xml_status": "error",
+            "pdf_status": "unavailable",
+            "pdf_unavailable_reason": "PDF nao processado.",
+        }
+
+    @staticmethod
+    def _apply_status_result(
+        result: dict[str, str | None],
+        file_format: str,
+        status_result: tuple[str, str | None] | None,
+    ) -> None:
+        if status_result is None:
+            return
+        status, reason = status_result
+        if file_format == "xml":
+            result["xml_status"] = status
+            return
+        result["pdf_status"] = status
+        result["pdf_unavailable_reason"] = None if status in {"new", "already_existed"} else reason
 
     @staticmethod
     def _document_matches_requested_filters(document: NfseRemoteDocument, filters: SyncRequest) -> bool:
@@ -949,35 +994,41 @@ class NfseService:
         if outcome.saved:
             logger.info("XML bruto cacheado. nsu=%s caminho=%s", document.nsu, outcome.path)
 
-    async def _persist_xml(self, document: NfseRemoteDocument, stats: PersistStats) -> None:
+    async def _persist_xml(self, document: NfseRemoteDocument, stats: PersistStats) -> tuple[str, str | None]:
         xml_content = document.xml_content
         if not xml_content and document.access_key:
             xml_content = await self.client.download_xml_by_access_key(document.access_key)
 
         if not xml_content:
             stats.documents_failed += 1
-            stats.warnings.append(f"Falha ao obter o XML oficial da NFS-e {document.number}.")
-            return
+            stats.xml_errors += 1
+            reason = f"Falha ao obter o XML oficial da NFS-e {document.number}."
+            stats.warnings.append(reason)
+            return "error", reason
 
         try:
             outcome = self.storage_service.save_xml(document, xml_content)
         except ValueError as exc:
-            stats.warnings.append(f"NSU {document.nsu or document.document_id} ignorado na pasta final: {exc}")
-            return
+            stats.xml_errors += 1
+            reason = f"NSU {document.nsu or document.document_id} ignorado na pasta final: {exc}"
+            stats.warnings.append(reason)
+            return "error", reason
         except OSError as exc:
             stats.documents_failed += 1
-            stats.warnings.append(
-                f"Nao foi possivel salvar em {self.storage_service.get_root_path()}. Verifique a pasta de rede. ({exc})"
-            )
-            return
+            stats.xml_errors += 1
+            reason = f"Nao foi possivel salvar em {self.storage_service.get_root_path()}. Verifique a pasta de rede. ({exc})"
+            stats.warnings.append(reason)
+            return "error", reason
         document.xml_file_path = str(outcome.path)
         self._apply_save_outcome(document=document, file_format="XML", outcome=outcome, stats=stats)
+        return ("already_existed" if outcome.already_exists else "new"), None
 
-    async def _persist_pdf(self, document: NfseRemoteDocument, stats: PersistStats) -> None:
+    async def _persist_pdf(self, document: NfseRemoteDocument, stats: PersistStats) -> tuple[str, str | None]:
         try:
             resolution = await self.pdf_service.resolve_pdf(self.client, document)
         except NfseRateLimitError as exc:
             stats.pdf_rate_limited += 1
+            stats.pdf_unavailable += 1
             self.state_service.save_rate_limit(
                 company_cnpj=settings.company_cnpj,
                 environment=settings.sefaz_env,
@@ -998,35 +1049,43 @@ class NfseService:
             )
             stats.warnings.append(message)
             logger.warning(message)
-            return
+            return "unavailable", message
         except Exception as exc:
             stats.documents_failed += 1
-            stats.warnings.append(f"Erro ao gerar PDF para NSU={document.nsu}: {exc}")
+            stats.pdf_errors += 1
+            reason = f"Erro ao gerar PDF para NSU={document.nsu}: {exc}"
+            stats.warnings.append(reason)
             logger.error("Erro ao gerar PDF para NSU=%s: %s", document.nsu, exc, exc_info=True)
-            return
+            return "error", reason
 
         if resolution.content is None:
             logger.warning("Skipping PDF save for NSU=%s: invalid or missing content", document.nsu)
-            stats.warnings.append(resolution.warning or f"Falha ao obter o PDF da NFS-e {document.number}.")
-            return
+            stats.pdf_unavailable += 1
+            reason = resolution.warning or f"Falha ao obter o PDF da NFS-e {document.number}."
+            stats.warnings.append(reason)
+            return "unavailable", reason
 
         if not isinstance(resolution.content, bytes) or not resolution.content.startswith(b"%PDF"):
             logger.warning("Skipping PDF save for NSU=%s: invalid or missing content", document.nsu)
-            stats.warnings.append(f"PDF invalido para a NFS-e {document.number}.")
-            return
+            stats.pdf_rejected += 1
+            reason = f"PDF invalido para a NFS-e {document.number}."
+            stats.warnings.append(reason)
+            return "rejected", reason
 
         try:
             outcome = self.storage_service.save_pdf(document, resolution.content)
         except ValueError as exc:
             stats.documents_failed += 1
-            stats.warnings.append(f"PDF rejeitado para a NFS-e {document.number}: {exc}")
-            return
+            stats.pdf_rejected += 1
+            reason = f"PDF rejeitado para a NFS-e {document.number}: {exc}"
+            stats.warnings.append(reason)
+            return "rejected", reason
         except OSError as exc:
             stats.documents_failed += 1
-            stats.warnings.append(
-                f"Nao foi possivel salvar em {self.storage_service.get_root_path()}. Verifique a pasta de rede. ({exc})"
-            )
-            return
+            stats.pdf_errors += 1
+            reason = f"Nao foi possivel salvar em {self.storage_service.get_root_path()}. Verifique a pasta de rede. ({exc})"
+            stats.warnings.append(reason)
+            return "error", reason
         self._apply_save_outcome(document=document, file_format="PDF", outcome=outcome, stats=stats)
         if resolution.used_fallback and outcome.saved:
             stats.pdf_fallback_saved += 1
@@ -1042,6 +1101,7 @@ class NfseService:
             )
         if resolution.warning:
             stats.warnings.append(resolution.warning)
+        return ("already_existed" if outcome.already_exists else "new"), None
 
     def _apply_save_outcome(
         self,
@@ -1055,6 +1115,10 @@ class NfseService:
 
         if outcome.already_exists:
             stats.existing_files += 1
+            if file_format == "XML":
+                stats.xml_existing += 1
+            else:
+                stats.pdf_existing += 1
             logger.info(
                 "Documento ignorado por ja existir localmente. nsu=%s formato=%s caminho=%s total_existentes=%s",
                 document.nsu,
@@ -1404,7 +1468,14 @@ class NfseService:
             "documents_saved": stats.documents_saved,
             "xml_saved": stats.xml_saved,
             "pdf_saved": stats.pdf_saved,
+            "xml_existing": stats.xml_existing,
+            "pdf_existing": stats.pdf_existing,
+            "xml_errors": stats.xml_errors,
+            "pdf_unavailable": stats.pdf_unavailable,
+            "pdf_rejected": stats.pdf_rejected,
+            "pdf_errors": stats.pdf_errors,
             "pdf_fallback_saved": stats.pdf_fallback_saved,
+            "nfse_results_count": len(stats.nfse_results),
             "search_attempts": fetch_result.search_attempts,
             "search_warning_code": fetch_result.search_warning_code,
             "search_warning_message": fetch_result.search_warning_message,
@@ -1472,7 +1543,13 @@ class NfseService:
             f"Encontradas: {fetch_result.docs_in_period}",
             f"Recebidas da ADN: {fetch_result.adn_documents_received}",
             f"XML salvos: {stats.xml_saved}",
+            f"XML ja existentes: {stats.xml_existing}",
+            f"XML com erro: {stats.xml_errors}",
             f"PDF salvos: {stats.pdf_saved}",
+            f"PDF ja existentes: {stats.pdf_existing}",
+            f"PDF indisponiveis: {stats.pdf_unavailable}",
+            f"PDF rejeitados: {stats.pdf_rejected}",
+            f"PDF com erro: {stats.pdf_errors}",
             f"PDF bloqueados por rate limit: {stats.pdf_rate_limited}",
             f"Ignoradas: {stats.existing_files}",
             f"Erros: {stats.documents_failed}",
