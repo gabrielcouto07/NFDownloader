@@ -12,9 +12,17 @@ from PySide6.QtCore import QObject, QThread, Signal
 
 from app.desktop.crash_reporting import log_worker_exception
 from app.domain.enums import PortalStatus
+from app.domain.operation import QueryFilters
 from app.portal import BrowserManager, PortalBrowserConfig, PortalStateDetector, SessionManager
 from app.portal.exceptions import PortalError
 from app.portal.models import PortalStateSnapshot
+from app.portal.query_errors import (
+    QueryCancelled,
+    QueryCaptchaRequired,
+    QueryError,
+    QuerySessionExpired,
+)
+from app.portal.query_service import PortalQueryService
 
 
 logger = logging.getLogger(__name__)
@@ -39,6 +47,13 @@ class PortalWorker(QThread):
     session_expired = Signal(str)
     portal_error = Signal(str)
     operation_finished = Signal(str)
+    query_started = Signal()
+    query_status_changed = Signal(str)
+    query_progress = Signal(int, int)
+    query_completed = Signal(object)
+    query_empty = Signal()
+    query_failed = Signal(str, str)
+    query_cancelled = Signal()
 
     def __init__(
         self,
@@ -52,32 +67,46 @@ class PortalWorker(QThread):
         self.browser_factory = browser_factory
         self.browser: BrowserManager | None = None
         self.session: SessionManager | None = None
-        self._commands: queue.Queue[str] = queue.Queue()
+        self._commands: queue.Queue[tuple[str, object | None]] = queue.Queue()
         self._polling = False
         self._poll_deadline = 0.0
         self._next_poll_at = 0.0
         self._last_snapshot: PortalStateSnapshot | None = None
         self._authentication_emitted = False
+        self._query_cancel_event = threading.Event()
+        self._query_running = False
+        self._worker_state = "idle"
         self._owner_thread_id: int | None = None
         logger.info("Worker do portal criado.")
 
     def open_portal(self) -> None:
-        self._commands.put("open")
+        self._commands.put(("open", None))
 
     def close_portal(self) -> None:
-        self._commands.put("close")
+        self._query_cancel_event.set()
+        self._commands.put(("close", None))
 
     def check_session(self) -> None:
-        self._commands.put("check")
+        self._commands.put(("check", None))
 
     def cancel_authentication(self) -> None:
-        self._commands.put("cancel")
+        self._commands.put(("cancel", None))
+
+    def query_notes(self, filters: QueryFilters) -> None:
+        self._query_cancel_event.clear()
+        self._commands.put(("query", filters))
+
+    def cancel_query(self) -> None:
+        self._query_cancel_event.set()
+        self._commands.put(("cancel_query", None))
 
     def clear_session(self) -> None:
-        self._commands.put("clear")
+        self._query_cancel_event.set()
+        self._commands.put(("clear", None))
 
     def shutdown_runtime(self) -> None:
-        self._commands.put("shutdown")
+        self._query_cancel_event.set()
+        self._commands.put(("shutdown", None))
 
     def run(self) -> None:
         self._owner_thread_id = threading.get_ident()
@@ -86,11 +115,11 @@ class PortalWorker(QThread):
         try:
             while should_run:
                 try:
-                    command = self._commands.get(timeout=self._command_timeout())
+                    command, payload = self._commands.get(timeout=self._command_timeout())
                 except queue.Empty:
                     self._poll_owned()
                     continue
-                should_run = self._execute_command(command)
+                should_run = self._execute_command(command, payload)
         except BaseException as exc:
             self._report_runtime_exception("portal_thread.run", exc)
         finally:
@@ -103,7 +132,7 @@ class PortalWorker(QThread):
             return None
         return max(0.0, self._next_poll_at - time.monotonic())
 
-    def _execute_command(self, command: str) -> bool:
+    def _execute_command(self, command: str, payload: object | None) -> bool:
         try:
             if command == "open":
                 self._open_owned()
@@ -113,6 +142,12 @@ class PortalWorker(QThread):
                 self._check_owned()
             elif command == "cancel":
                 self._cancel_owned()
+            elif command == "query":
+                if not isinstance(payload, QueryFilters):
+                    raise TypeError("Filtros de consulta inválidos.")
+                self._query_owned(payload)
+            elif command == "cancel_query":
+                self._query_cancel_event.set()
             elif command == "clear":
                 self._clear_owned()
             elif command == "shutdown":
@@ -123,6 +158,77 @@ class PortalWorker(QThread):
             self._report_runtime_exception(f"portal_command:{command}", exc)
         return True
 
+    def _query_owned(self, filters: QueryFilters) -> None:
+        self._assert_owner_thread()
+        if self.browser is None or self.session is None:
+            raise QueryError("Abra o portal e conclua o login antes da consulta.")
+        self._query_running = True
+        self._worker_state = "querying"
+        self._query_cancel_event.clear()
+        self.query_started.emit()
+        self.query_status_changed.emit("Consultando notas...")
+        logger.info(
+            "Consulta solicitada: tipo=%s período=%s..%s.",
+            filters.direction.value,
+            filters.date_from.isoformat(),
+            filters.date_to.isoformat(),
+        )
+        try:
+            service = PortalQueryService(
+                self.browser.page,
+                self.config,
+                self.session.detector,
+                cancelled=self._query_cancel_event.is_set,
+            )
+            result = service.query(
+                filters,
+                on_status=self.query_status_changed.emit,
+                on_progress=self.query_progress.emit,
+            )
+            logger.info(
+                "Consulta concluída: páginas=%s total=%s.",
+                result.pages,
+                len(result.notes),
+            )
+            self._worker_state = "results_ready"
+            self.status_changed.emit(
+                (
+                    PortalStatus.RECEIVED_NOTES_PAGE.value
+                    if filters.direction.value == "recebidas"
+                    else PortalStatus.ISSUED_NOTES_PAGE.value
+                )
+            )
+            if result.notes:
+                self.query_completed.emit(list(result.notes))
+            else:
+                self.query_empty.emit()
+            self.operation_finished.emit("query_completed")
+        except QueryCancelled:
+            logger.info("Consulta cancelada pelo operador.")
+            self.query_cancelled.emit()
+            self.operation_finished.emit("query_cancelled")
+        except QueryError as exc:
+            logger.warning("Consulta falhou em etapa esperada: %s", type(exc).__name__)
+            self._worker_state = "error"
+            if isinstance(exc, QuerySessionExpired):
+                self.session_expired.emit(str(exc))
+            elif isinstance(exc, QueryCaptchaRequired):
+                self.user_action_required.emit(str(exc))
+            self.query_failed.emit(type(exc).__name__, str(exc))
+            self.operation_finished.emit("query_failed")
+        except BaseException as exc:
+            details = log_worker_exception("query_notes", exc)
+            summary = "Falha interna durante a consulta. A aplicação permanecerá aberta."
+            self.error_occurred.emit(summary, details)
+            self._worker_state = "error"
+            self.query_failed.emit("RuntimeError", summary)
+            self.operation_finished.emit("query_failed")
+        finally:
+            self._query_running = False
+            self._query_cancel_event.clear()
+            if self._worker_state not in {"results_ready", "error"}:
+                self._worker_state = "idle"
+
     def _assert_owner_thread(self) -> None:
         current = threading.get_ident()
         if self._owner_thread_id is None or current != self._owner_thread_id:
@@ -130,6 +236,7 @@ class PortalWorker(QThread):
 
     def _open_owned(self) -> None:
         self._assert_owner_thread()
+        self._worker_state = "opening_browser"
         if self.browser is None:
             self.browser = self.browser_factory(self.config)
             detector = PortalStateDetector(self.config.allowed_hosts)
@@ -141,12 +248,15 @@ class PortalWorker(QThread):
         self.browser_opened.emit()
         self._publish_snapshot(snapshot)
         if snapshot.status == PortalStatus.AUTHENTICATED_DASHBOARD:
+            self._worker_state = "authenticated"
             self._stop_polling("authenticated_dashboard")
         else:
+            self._worker_state = "waiting_for_login"
             self._start_polling(reset_deadline=True)
 
     def _close_browser_owned(self, *, emit_state: bool) -> None:
         self._assert_owner_thread()
+        self._worker_state = "closing"
         self._stop_polling("browser_close")
         if self.browser is not None:
             try:
@@ -159,6 +269,7 @@ class PortalWorker(QThread):
             self.message_changed.emit("Abra o portal para começar.")
             self.operation_finished.emit("browser_closed")
             logger.info("Navegador fechado sem encerrar a aplicação.")
+        self._worker_state = "idle"
 
     def _check_owned(self) -> None:
         self._assert_owner_thread()
@@ -268,6 +379,7 @@ class PortalWorker(QThread):
         elif status == PortalStatus.AUTHENTICATION_IN_PROGRESS:
             self.message_changed.emit("Autenticação manual em andamento no navegador.")
         elif status == PortalStatus.AUTHENTICATED_DASHBOARD:
+            self._worker_state = "authenticated"
             self.message_changed.emit("Login identificado com sucesso.")
             if not self._authentication_emitted:
                 self._authentication_emitted = True
@@ -281,11 +393,13 @@ class PortalWorker(QThread):
                         self.browser.is_open,
                     )
         elif status == PortalStatus.CAPTCHA_REQUIRED:
+            self._worker_state = "captcha_required"
             if changed:
                 message = "Resolva a verificação no navegador; a sessão será reavaliada."
                 self.user_action_required.emit(message)
                 self.message_changed.emit(message)
         elif status == PortalStatus.SESSION_EXPIRED:
+            self._worker_state = "error"
             if changed:
                 message = "A sessão expirou. Faça o login manual novamente."
                 self.session_expired.emit(message)
@@ -323,6 +437,13 @@ class PortalController(QObject):
     session_expired = Signal(str)
     portal_error = Signal(str)
     operation_finished = Signal(str)
+    query_started = Signal()
+    query_status_changed = Signal(str)
+    query_progress = Signal(int, int)
+    query_completed = Signal(object)
+    query_empty = Signal()
+    query_failed = Signal(str, str)
+    query_cancelled = Signal()
 
     def __init__(
         self,
@@ -346,6 +467,13 @@ class PortalController(QObject):
         self.worker.session_expired.connect(self.session_expired)
         self.worker.portal_error.connect(self.portal_error)
         self.worker.operation_finished.connect(self.operation_finished)
+        self.worker.query_started.connect(self.query_started)
+        self.worker.query_status_changed.connect(self.query_status_changed)
+        self.worker.query_progress.connect(self.query_progress)
+        self.worker.query_completed.connect(self.query_completed)
+        self.worker.query_empty.connect(self.query_empty)
+        self.worker.query_failed.connect(self.query_failed)
+        self.worker.query_cancelled.connect(self.query_cancelled)
         self.worker.finished.connect(self._on_thread_finished)
         self.worker.start()
         logger.info("Referência persistente da thread armazenada; thread iniciada.")
@@ -361,6 +489,12 @@ class PortalController(QObject):
 
     def cancel_authentication(self) -> None:
         self.worker.cancel_authentication()
+
+    def query_notes(self, filters: QueryFilters) -> None:
+        self.worker.query_notes(filters)
+
+    def cancel_query(self) -> None:
+        self.worker.cancel_query()
 
     def clear_session(self) -> None:
         self.worker.clear_session()

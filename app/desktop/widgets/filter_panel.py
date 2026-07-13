@@ -87,7 +87,7 @@ class FilterPanel(QGroupBox):
             ),
             date_from=date(start.year(), start.month(), start.day()),
             date_to=date(end.year(), end.month(), end.day()),
-            file_format=self.format_combo.currentData(),
+            file_format=DownloadFormat(self.format_combo.currentData()),
             include_cancelled=self.cancelled_checkbox.isChecked(),
         )
         result.validate()

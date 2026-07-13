@@ -141,6 +141,13 @@ class SlowWorker(QThread):
     session_expired = Signal(str)
     portal_error = Signal(str)
     operation_finished = Signal(str)
+    query_started = Signal()
+    query_status_changed = Signal(str)
+    query_progress = Signal(int, int)
+    query_completed = Signal(object)
+    query_empty = Signal()
+    query_failed = Signal(str, str)
+    query_cancelled = Signal()
 
     def __init__(self):
         super().__init__()
@@ -160,6 +167,12 @@ class SlowWorker(QThread):
 
     def clear_session(self) -> None:
         self.commands.put("clear")
+
+    def query_notes(self, filters) -> None:
+        self.commands.put("query")
+
+    def cancel_query(self) -> None:
+        self.commands.put("cancel_query")
 
     def shutdown_runtime(self) -> None:
         self.commands.put("shutdown")

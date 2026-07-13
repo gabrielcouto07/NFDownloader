@@ -7,6 +7,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtCore import Qt
 
 from app.desktop.main_window import MainWindow
+from app.domain.note import PortalNote
 from app.persistence import LocalDatabase, SettingsRepository
 
 
@@ -23,12 +24,20 @@ class FakePortalController(QObject):
     session_expired = Signal(str)
     portal_error = Signal(str)
     operation_finished = Signal(str)
+    query_started = Signal()
+    query_status_changed = Signal(str)
+    query_progress = Signal(int, int)
+    query_completed = Signal(object)
+    query_empty = Signal()
+    query_failed = Signal(str, str)
+    query_cancelled = Signal()
 
     def __init__(self) -> None:
         super().__init__()
         self.open_calls = 0
         self.close_calls = 0
         self.shutdown_calls = 0
+        self.query_calls = []
 
     def open_portal(self) -> None:
         self.open_calls += 1
@@ -40,6 +49,12 @@ class FakePortalController(QObject):
         pass
 
     def clear_session(self) -> None:
+        pass
+
+    def query_notes(self, filters) -> None:
+        self.query_calls.append(filters)
+
+    def cancel_query(self) -> None:
         pass
 
     def shutdown(self) -> None:
@@ -137,4 +152,44 @@ def test_operator_can_choose_writable_destination(qapp, tmp_path, monkeypatch) -
 
     assert window.destination_panel.path() == str(destination.resolve())
     assert window.settings_repository.get("last_destination") == str(destination.resolve())
+    window.close()
+
+
+def test_query_button_sends_filters_to_worker_and_populates_results(qapp, tmp_path) -> None:
+    window, controller = make_window(tmp_path)
+    controller.authentication_detected.emit()
+    qapp.processEvents()
+
+    QTest.mouseClick(window.query_button, Qt.MouseButton.LeftButton)
+    assert len(controller.query_calls) == 1
+    assert controller.query_calls[0].direction.value == "recebidas"
+
+    note = PortalNote(
+        portal_id="fixture-1",
+        note_number="123",
+        issuer_name="Empresa Fictícia",
+        issuer_cnpj="00746905000610",
+        competence="07/2026",
+        service_value=__import__("decimal").Decimal("2541.50"),
+        situation="Ativa",
+        xml_available=True,
+        pdf_available=True,
+    )
+    controller.query_started.emit()
+    controller.query_completed.emit([note])
+    qapp.processEvents()
+
+    assert window.result_count.text() == "1 notas encontradas"
+    assert window.result_table.rowCount() == 1
+    assert window.query_button.isEnabled() is True
+    window.close()
+
+
+def test_empty_query_clears_results(qapp, tmp_path) -> None:
+    window, controller = make_window(tmp_path)
+    controller.authentication_detected.emit()
+    controller.query_empty.emit()
+    qapp.processEvents()
+    assert window.result_table.rowCount() == 0
+    assert "Nenhuma nota" in window.statusBar().currentMessage()
     window.close()

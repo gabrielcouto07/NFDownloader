@@ -19,8 +19,13 @@ class QueryFilters:
     date_to: date
     file_format: DownloadFormat
     include_cancelled: bool = True
+    search_text: str | None = None
 
     def validate(self) -> None:
+        if not isinstance(self.direction, NoteDirection):
+            raise ValueError("O tipo de nota informado não é válido.")
+        if not isinstance(self.file_format, DownloadFormat):
+            raise ValueError("O formato de arquivo informado não é válido.")
         if self.date_from > self.date_to:
             raise ValueError("A data inicial não pode ser posterior à data final.")
         if (self.date_to - self.date_from).days + 1 > MAX_PERIOD_DAYS:

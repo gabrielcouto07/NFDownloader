@@ -8,7 +8,11 @@ from urllib.parse import urlsplit, urlunsplit
 
 from app.domain.enums import PortalStatus
 from app.portal.models import PortalStateSnapshot
-from app.portal.selectors import AUTHENTICATED_DASHBOARD_TEXTS
+from app.portal.selectors import (
+    AUTHENTICATED_DASHBOARD_TEXTS,
+    ISSUED_NOTES_PATH,
+    RECEIVED_NOTES_PATH,
+)
 
 
 DASHBOARD_PATH = "/emissornacional/dashboard"
@@ -133,6 +137,34 @@ class PortalStateDetector:
                 safe_path=safe_url,
             )
 
+        if normalized_path in {
+            RECEIVED_NOTES_PATH.casefold(),
+            ISSUED_NOTES_PATH.casefold(),
+        }:
+            has_filter_fields = self._visible_css(page, "#datainicio") and self._visible_css(
+                page, "#datafim"
+            )
+            has_table = self._visible_css(page, "table")
+            if has_filter_fields and has_table:
+                status = (
+                    PortalStatus.RECEIVED_NOTES_PAGE
+                    if normalized_path == RECEIVED_NOTES_PATH.casefold()
+                    else PortalStatus.ISSUED_NOTES_PAGE
+                )
+                return PortalStateSnapshot(
+                    status,
+                    host,
+                    "notes_page_structural_markers",
+                    safe_path=safe_url,
+                    markers=("date_filters", "results_table"),
+                )
+            return PortalStateSnapshot(
+                PortalStatus.LAYOUT_CHANGED,
+                host,
+                "notes_page_without_structural_markers",
+                safe_path=safe_url,
+            )
+
         portal_error = self._visible_texts(page, PORTAL_ERROR_MARKERS, exact=False)
         if portal_error:
             return PortalStateSnapshot(
@@ -174,6 +206,14 @@ class PortalStateDetector:
                 'form[action*="Login" i], input[type="password"], '
                 '[data-page="login"]'
             )
+            return any(locator.nth(index).is_visible() for index in range(locator.count()))
+        except Exception:
+            return False
+
+    @staticmethod
+    def _visible_css(page: Any, selector: str) -> bool:
+        try:
+            locator = page.locator(selector)
             return any(locator.nth(index).is_visible() for index in range(locator.count()))
         except Exception:
             return False

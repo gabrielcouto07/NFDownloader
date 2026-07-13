@@ -22,6 +22,7 @@ from app.desktop.widgets.filter_panel import FilterPanel
 from app.desktop.widgets.progress_panel import ProgressPanel
 from app.desktop.widgets.result_table import ResultTable
 from app.domain.enums import PortalStatus
+from app.domain.note import PortalNote
 from app.downloads.destination import validate_writable_destination
 from app.persistence.repositories import SettingsRepository
 
@@ -95,7 +96,16 @@ class MainWindow(QMainWindow):
         self.portal_controller.authentication_detected.connect(self._on_authenticated)
         self.portal_controller.authentication_failed.connect(self._on_authentication_failed)
         self.portal_controller.session_expired.connect(self._on_session_expired)
-        self.query_button.clicked.connect(self._explain_query_boundary)
+        self.query_button.clicked.connect(self._on_query_requested)
+        self.select_all_button.clicked.connect(self.result_table.select_all_rows)
+        self.clear_selection_button.clicked.connect(self.result_table.clearSelection)
+        self.portal_controller.query_started.connect(self._on_query_started)
+        self.portal_controller.query_status_changed.connect(self._on_query_status)
+        self.portal_controller.query_progress.connect(self._on_query_progress)
+        self.portal_controller.query_completed.connect(self._on_query_completed)
+        self.portal_controller.query_empty.connect(self._on_query_empty)
+        self.portal_controller.query_failed.connect(self._on_query_failed)
+        self.portal_controller.query_cancelled.connect(self._on_query_cancelled)
 
     def _open_portal(self) -> None:
         logger.info("Clique Abrir Portal recebido pela MainWindow.")
@@ -157,10 +167,90 @@ class MainWindow(QMainWindow):
         self.query_button.setEnabled(False)
         self.statusBar().showMessage(message)
 
-    def _explain_query_boundary(self) -> None:
-        self.statusBar().showMessage(
-            "Consulta não executada: nesta correção, navegue manualmente no portal."
+    def _on_query_requested(self) -> None:
+        try:
+            filters = self.filter_panel.filters()
+        except ValueError as exc:
+            QMessageBox.warning(self, "Período inválido", str(exc))
+            return
+        logger.info(
+            "Consulta solicitada pela interface: %s %s..%s.",
+            filters.direction.value,
+            filters.date_from.isoformat(),
+            filters.date_to.isoformat(),
         )
+        self.portal_controller.query_notes(filters)
+
+    def _on_query_started(self) -> None:
+        self.filter_panel.set_controls_enabled(False)
+        self.destination_panel.setEnabled(False)
+        self.query_button.setEnabled(False)
+        self.select_all_button.setEnabled(False)
+        self.clear_selection_button.setEnabled(False)
+        self.progress_panel.current_note.setText("Consultando notas...")
+        self.progress_panel.progress.setRange(0, 0)
+        self.statusBar().showMessage("Consultando notas...")
+
+    def _on_query_status(self, message: str) -> None:
+        self.progress_panel.current_note.setText(message)
+        self.statusBar().showMessage(message)
+
+    def _on_query_progress(self, page: int, total: int) -> None:
+        self.progress_panel.current_note.setText(
+            f"Página {page} lida; {total} notas acumuladas."
+        )
+
+    def _finish_query_controls(self) -> None:
+        self.filter_panel.set_controls_enabled(True)
+        self.destination_panel.setEnabled(True)
+        self.query_button.setEnabled(True)
+        self.progress_panel.progress.setRange(0, 100)
+        self.progress_panel.progress.setValue(100)
+
+    def _on_query_completed(self, notes: object) -> None:
+        note_list = [note for note in (notes or []) if isinstance(note, PortalNote)]
+        self.result_table.set_notes(note_list)
+        self.result_count.setText(f"{len(note_list)} notas encontradas")
+        self.select_all_button.setEnabled(bool(note_list))
+        self.clear_selection_button.setEnabled(bool(note_list))
+        self._finish_query_controls()
+        self.progress_panel.current_note.setText("Consulta concluída.")
+        self.statusBar().showMessage(f"{len(note_list)} notas encontradas.")
+
+    def _on_query_empty(self) -> None:
+        self.result_table.clear_notes()
+        self.result_count.setText("0 notas encontradas")
+        self.select_all_button.setEnabled(False)
+        self.clear_selection_button.setEnabled(False)
+        self._finish_query_controls()
+        self.progress_panel.current_note.setText("Nenhuma nota encontrada.")
+        self.statusBar().showMessage("Nenhuma nota encontrada no período informado.")
+
+    def _on_query_failed(self, error_type: str, message: str) -> None:
+        self._finish_query_controls()
+        self.progress_panel.current_note.setText("Consulta não concluída.")
+        self.statusBar().showMessage(message)
+        if "SessionExpired" in error_type:
+            self._on_session_expired("A sessão do portal expirou. Faça login novamente.")
+        elif "Captcha" in error_type:
+            QMessageBox.warning(
+                self,
+                "Verificação necessária",
+                "Resolva a verificação no navegador e tente novamente.",
+            )
+        elif "Layout" in error_type:
+            QMessageBox.warning(
+                self,
+                "Portal alterado",
+                "A estrutura da página parece ter mudado.",
+            )
+        else:
+            QMessageBox.warning(self, "Consulta não concluída", message)
+
+    def _on_query_cancelled(self) -> None:
+        self._finish_query_controls()
+        self.progress_panel.current_note.setText("Consulta cancelada.")
+        self.statusBar().showMessage("Consulta cancelada pelo operador.")
 
     def _confirm_clear_session(self) -> None:
         response = QMessageBox.warning(
