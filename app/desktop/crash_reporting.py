@@ -49,7 +49,10 @@ def configure_desktop_logging(log_path: Path, level: str) -> None:
     )
 
     if not any(getattr(handler, "_fiscal_console", False) for handler in root.handlers):
-        console = logging.StreamHandler()
+        # Keep normal lifecycle logs on stdout so PowerShell's ``2>&1 | Tee``
+        # does not render every INFO line as a NativeCommandError. Unhandled
+        # tracebacks still use stderr through sys.excepthook/faulthandler.
+        console = logging.StreamHandler(sys.stdout)
         console.setFormatter(formatter)
         console._fiscal_console = True  # type: ignore[attr-defined]
         root.addHandler(console)
