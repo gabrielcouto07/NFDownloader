@@ -18,9 +18,9 @@ copiados para este relatório.
 |---|---|---|
 | `.env` local e ignorado | A chave de identificação empresarial está presente. As chaves de senha, arquivo de certificado e token da API antiga não estão presentes. | Manter fora do Git. Remover a chave empresarial local quando o operador confirmar que não precisa mais dela. |
 | `.env.example` anterior | Continha placeholders de certificado/senha, identificação empresarial, API antiga e caminhos internos de exemplo. | Substituído por configuração exclusivamente desktop/portal, sem credenciais. |
-| Código ativo antigo | `app/cert_handler.py`, cliente ADN, bootstrap FastAPI e serviços legados ainda contêm suporte a certificado e configuração sensível. | Remover integralmente no commit exclusivo da arquitetura antiga. |
-| Testes antigos | Testes do certificado/API exercitam senha e arquivo de teste. | Remover junto com os módulos exclusivos da arquitetura antiga. |
-| Documentação antiga | README, tutorial e guia descrevem certificado, senha, ADN e caminhos internos. | Remover ou substituir no commit de limpeza arquitetural. |
+| Código ativo antigo | O suporte a leitura de certificado, cliente remoto, servidor e serviços legados foi removido no commit de ruptura arquitetural. | Coberto por teste estrutural para impedir retorno. |
+| Testes antigos | Os testes exclusivos de certificado, API, worker e servidor foram removidos; validações XML/PDF foram reescritas sem cliente remoto. | Manter a nova suíte estrutural ativa. |
+| Documentação antiga | Tutorial, guia técnico, manual PDF e README antigo foram removidos ou substituídos. | Manter somente documentos de migração e desktop. |
 | Workspace atual | Nenhum arquivo `.pfx`, `.p12`, `.pem` ou `.key` foi encontrado fora dos ambientes virtuais. | Nenhum certificado precisou ser apagado ou movido. |
 | Git atual/histórico por nome | Apenas `.env.example` aparece; não foi encontrado `.env` real nem arquivo de certificado versionado. | Não reescrever histórico automaticamente. Fazer auditoria especializada antes de publicar o repositório. |
 

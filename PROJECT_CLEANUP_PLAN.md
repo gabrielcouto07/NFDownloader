@@ -178,3 +178,15 @@ tests/
 - o perfil persistente pode conter sessão sensível e nunca deve ser copiado para rede;
 - seleção de pasta UNC deve ser validada no ambiente fiscal real;
 - não existe seletor confirmado para consulta ou download nesta entrega.
+
+## Resultado da execução
+
+- segurança e plano foram versionados antes da remoção;
+- baseline anterior: `116 passed`;
+- arquitetura antiga removida no commit `15d9aa4`;
+- validações de XML/PDF, destino, nomenclatura, perfil e persistência foram substituídas;
+- FastAPI, servidor, interface web, worker, cliente fiscal e certificado saíram do código ativo;
+- desktop mínimo criado no commit `b1e78f9`;
+- caches, logs, bancos gerados e ambiente virtual externo duplicado foram removidos;
+- `.env` local, perfil do navegador e o único `venv` do projeto foram preservados;
+- consulta e download continuam bloqueados até validação acompanhada.
