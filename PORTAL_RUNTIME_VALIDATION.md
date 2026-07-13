@@ -2,74 +2,84 @@
 
 ## Estado
 
-**AGUARDANDO EXECUÇÃO ACOMPANHADA.**
+**DASHBOARD OBSERVADO; CORREÇÃO AUTOMATIZADA PRONTA PARA REVALIDAÇÃO NO DESKTOP.**
 
-Este documento não comprova login, consulta ou download enquanto os campos de evidência abaixo
-não forem preenchidos durante a sessão real com o operador presente.
+Esta etapa não comprova consulta nem download. Nenhuma ação fiscal foi executada.
 
-## Fase 1 — configuração e segurança
+## Execução acompanhada de 13/07/2026
 
-- Data da revisão: 13/07/2026
-- URL inicial confirmada: `https://www.nfse.gov.br/EmissorNacional/Login`
-- Navegador: Chromium visível
-- Perfil: local, dedicado e ignorado
-- Login/certificado/senha/CAPTCHA/MFA: exclusivamente manuais
-- Consulta automática antes da inspeção: bloqueada
-- Download antes da confirmação humana: bloqueado
-- Download em lote: fora do escopo
-- Configurações esperadas declaradas e sem aliases duplicados: aprovado
-- `.env`, perfil, temporários e diagnósticos não versionados: aprovado
-- Certificado/chave privada presente no workspace: nenhum encontrado
-- Chaves locais de senha/certificado/token/autorização/cookie: ausentes
-- Testes automatizados: `34 passed`
-- `pip check`: aprovado
-- Smoke da janela PySide6: aprovado, com consulta desabilitada
-- Smoke de abertura/fechamento do Chromium: aprovado, sem navegação real
+- horário técnico do início da inspeção: aproximadamente 16:16 BRT;
+- URL inicial: `https://www.nfse.gov.br/EmissorNacional/Login`;
+- login observado: certificado selecionado e autenticado integralmente pelo operador;
+- redirecionamento autenticado: `https://www.nfse.gov.br/EmissorNacional/Dashboard`;
+- domínio observado: `www.nfse.gov.br`;
+- domínio autenticado: `www.nfse.gov.br`;
+- tela exibida: Dashboard do Portal do Contribuinte;
+- consulta iniciada: não;
+- navegação automática para Notas Recebidas: não;
+- download iniciado: não.
 
-## Evidências da execução acompanhada
+O primeiro teste revelou duas esperas explícitas: `page.pause()` no modo Inspector, que exige
+`Resume`, e `input()` no script após a retomada. Também revelou que o detector conservador nunca
+produzia o estado autenticado e que o desktop não fazia polling da página. A correção removeu os
+`input()` do fluxo, manteve `page.pause()` somente sob `--inspect` com mensagem clara, adicionou
+detecção estrutural e polling por `QTimer` na thread do Playwright.
 
-- Data e hora do teste: pendente
-- Domínios observados, somente hostname: pendente
-- Domínio autenticado: pendente
-- Forma de acesso observada: pendente
-- Fluxo de login observado: pendente
-- Evidência exclusiva da área autenticada: pendente
-- Tela de Notas Recebidas: pendente
-- Limite de período observado: pendente
-- Loading: pendente
-- Estrutura sanitizada da tabela: pendente
-- Paginação: pendente
-- Fluxo XML: pendente
-- Fluxo PDF: pendente
-- Modais ou novas abas: pendente
-- Erros e limitações: pendente
+## Evidência autenticada confirmada
 
-## Seletores confirmados
+A autenticação exige, em conjunto:
 
-Nenhum. Os candidatos permanecem sem estratégia em `app/portal/selectors.py` até serem observados
-no Inspector. Não registrar aqui nome de contribuinte, certificado, senha, cookie, token, XML
-completo ou URL com parâmetro.
+- hostname explicitamente permitido;
+- rota `/EmissorNacional/Dashboard`, tolerando query string e barra final;
+- ausência de rota/controle de login;
+- ausência de CAPTCHA e mensagem de sessão expirada;
+- ao menos um marcador estrutural exclusivo visível.
 
-## Consulta controlada
+Marcadores observados e registrados em `app/portal/selectors.py`:
 
-- Período: pendente
-- Tipo: Notas Recebidas
-- Quantidade encontrada: pendente
-- Integração à tabela desktop: pendente
+- `PORTAL CONTRIBUINTE` — `get_by_text(..., exact=True)` — obrigatório;
+- `Meus dados` — `get_by_text(..., exact=True)` — obrigatório;
+- `Rascunhos` — `get_by_text(..., exact=True)` — opcional;
+- `Últimas NFS-e emitidas nos últimos 30 dias` — `get_by_text(..., exact=True)` — opcional.
 
-## Download unitário
+Validação dos marcadores: 13/07/2026. Nenhum nome, documento fiscal, certificado, cookie, token
+ou parâmetro de URL foi registrado.
 
-- Nota escolhida manualmente: pendente, sem dados pessoais neste relatório
-- Pasta escolhida: pendente, registrar somente descrição sanitizada
-- XML: pendente
-- PDF: pendente
-- Validação: pendente
-- Resumo: pendente
+## Comportamento corrigido
 
-## Riscos restantes
+- o modo normal nunca abre o Inspector e não aguarda entrada de console;
+- o modo Inspector explica a pausa e reavalia a página imediatamente após `Resume`;
+- o desktop consulta o estado a cada 750 ms, com timeout padrão de 300 s;
+- o polling para em autenticação, expiração, fechamento, cancelamento ou timeout;
+- Dashboard válido emite autenticação uma única vez;
+- o status muda para `Autenticado` e libera tipo de nota, datas e `Consultar notas`;
+- Playwright e polling permanecem fora da thread principal do PySide6;
+- logs contêm horário, estado, URL sanitizada e nomes funcionais dos marcadores.
 
-- domínios federais de autenticação ainda não foram observados;
-- não há elementos reais confirmados para estado, filtro, tabela ou download;
-- o portal pode abrir PDF em nova aba;
-- CAPTCHA e expiração ainda precisam de evidência real;
-- nenhuma ação fiscal deve ser automatizada enquanto este documento estiver pendente.
+O botão `Consultar notas` está liberado para validar o estado visual solicitado, mas ainda não
+executa consulta nesta correção restrita.
+
+## Testes automatizados
+
+- fixtures HTML sanitizadas: login, Dashboard, Dashboard sem marcador, CAPTCHA e sessão expirada;
+- resultado atual: `55 passed`;
+- `pip check`: aprovado;
+- portal real não é acessado pela suíte.
+
+## Pendências da validação real
+
+- executar o desktop normal após esta correção;
+- confirmar que o mesmo Dashboard real é detectado em poucos segundos;
+- confirmar visualmente filtros e botão `Consultar notas` habilitados;
+- executar novamente o Inspector separadamente e clicar em `Resume`;
+- navegar manualmente até Notas Recebidas em etapa posterior;
+- observar seletores reais de datas, filtro, loading, tabela, paginação, XML e PDF.
+
+## Limites preservados
+
+- nenhuma consulta implementada;
+- nenhuma navegação automática para Notas Recebidas;
+- nenhum download XML/PDF;
+- nenhum download em lote;
+- nenhuma automação de certificado, senha, Gov.br, MFA ou CAPTCHA;
+- nenhuma alteração de storage ou persistência fiscal.

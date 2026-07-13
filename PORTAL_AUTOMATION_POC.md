@@ -30,12 +30,12 @@ Fluxo:
 
 1. abre a URL HTTPS validada;
 2. aguarda login, certificado e verificações manuais;
-3. recebe uma confirmação explícita do operador;
+3. reavalia a página a cada 750 ms e reconhece o Dashboard por evidência estrutural;
 4. encerra sem consulta ou download.
 
-Até a validação acompanhada, a confirmação humana mantém o estado `Autenticação em andamento`.
-O aplicativo só usará `Autenticado` depois de combinar URL compatível, ausência de login/CAPTCHA
-e elementos exclusivos confirmados da área interna. Nenhum seletor definitivo foi inventado.
+O aplicativo usa `Autenticado` somente ao combinar domínio oficial, rota exata do Dashboard,
+ausência de login/CAPTCHA/sessão expirada e ao menos um marcador exclusivo confirmado. O modo
+normal não abre o Inspector e não usa `input()` para controlar o fluxo.
 
 ## Modo Inspector
 
@@ -43,8 +43,9 @@ e elementos exclusivos confirmados da área interna. Nenhum seletor definitivo f
 .\venv\Scripts\python.exe .\scripts\run_portal_poc.py --inspect
 ```
 
-O modo pausa no Playwright Inspector. O operador deve chegar manualmente à tela de notas e
-observar preferencialmente roles, labels, textos funcionais e atributos estáveis.
+O modo exibe `Execução pausada pelo Playwright Inspector. Clique em Resume para continuar.` e
+pausa no Playwright Inspector. O operador navega manualmente e clica em `Resume`; o script então
+reavalia a página atual, informa o estado detectado e continua o inventário sem outra espera.
 
 O script gera em `data/portal_diagnostics/` um checklist contendo somente nomes e propósitos dos
 elementos ainda não confirmados. Não coleta DOM, HTML, valores da tabela, cookies ou dados de
@@ -59,8 +60,8 @@ Alvos do próximo acompanhamento:
 - linha, menu, XML, PDF e paginação;
 - verificação humana e sessão expirada.
 
-Depois da observação, cada elemento confirmado será centralizado em `app/portal/selectors.py`
-com propósito, estratégia principal, fallback seguro e data de validação.
+Os marcadores confirmados do Dashboard estão centralizados em `app/portal/selectors.py`. Os
+elementos de Notas Recebidas, filtro, tabela e download continuam pendentes de observação real.
 
 ## Critérios de segurança
 

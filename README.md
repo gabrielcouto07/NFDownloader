@@ -16,7 +16,8 @@ Disponível:
 - abrir e fechar o portal;
 - navegador visível com perfil local dedicado;
 - bloqueio de duas instâncias do navegador;
-- confirmação manual do login;
+- detecção automática do Dashboard autenticado por URL e marcador estrutural validado;
+- polling de autenticação fora da thread principal da interface;
 - limpeza confirmada da sessão local;
 - filtros visuais de tipo, período, formato e notas canceladas;
 - período máximo validado em 30 dias;
@@ -28,14 +29,14 @@ Disponível:
 
 Ainda não disponível:
 
-- detecção automática do login por elemento real do portal;
 - consulta de notas;
 - leitura da tabela e paginação;
 - download de XML ou PDF;
 - empacotamento PyInstaller.
 
-O botão `Consultar notas` permanece desabilitado intencionalmente. Essas funções dependem da
-validação acompanhada dos elementos reais do portal e não serão simuladas.
+Os filtros e o botão `Consultar notas` são liberados quando o Dashboard autenticado é detectado.
+O botão ainda não executa consulta nesta correção: navegação, filtro, tabela e download continuam
+fora deste escopo e não são simulados.
 
 ## Instalação no Windows
 
@@ -66,7 +67,7 @@ PORTAL_BASE_URL=https://www.nfse.gov.br/EmissorNacional/Login
 Não inclua usuário, senha, token ou parâmetro na URL. O domínio precisa pertencer à lista
 `PORTAL_ALLOWED_HOSTS`.
 
-As configurações de timeout, perfil, temporários, diagnósticos, retries e período máximo estão
+As configurações de timeout/polling, perfil, temporários, diagnósticos, retries e período máximo estão
 documentadas em `.env.example`. Não existem aliases duplicados para os domínios permitidos.
 
 ## Iniciar o desktop
@@ -91,12 +92,14 @@ Nenhum servidor HTTP ou Uvicorn é iniciado.
 2. Clique em `Abrir Portal`.
 3. Faça login e selecione o certificado manualmente no navegador.
 4. Resolva manualmente qualquer verificação apresentada.
-5. Clique em `Verificar sessão` e confirme que concluiu o login.
-6. Escolha uma pasta de destino.
-7. Feche o portal pelo aplicativo ao terminar.
+5. Aguarde a detecção automática do Dashboard; o status muda para `Autenticado` e os filtros são
+   liberados em poucos segundos.
+6. `Verificar sessão` apenas força uma leitura imediata, sem confirmação manual de login.
+7. Escolha uma pasta de destino e feche o portal pelo aplicativo ao terminar.
 
-A confirmação de login ainda é humana. O estado não deve ser interpretado como detecção
-automática por seletor.
+O login continua integralmente humano. Somente a detecção do resultado da autenticação é
+automática e usa a rota `/EmissorNacional/Dashboard`, ausência da tela de login e pelo menos um
+marcador estrutural confirmado.
 
 ## Inspeção acompanhada
 
@@ -104,7 +107,8 @@ automática por seletor.
 .\venv\Scripts\python.exe .\scripts\run_portal_poc.py --inspect
 ```
 
-Esse modo abre o Playwright Inspector e cria somente um checklist de elementos a validar. Ele
+Esse modo informa explicitamente que a execução está pausada. Depois de clicar em `Resume`, o
+script reavalia imediatamente a página atual e cria o checklist/inventário sanitizado. Ele
 não exporta HTML, tabela, cookies, tokens ou conteúdo fiscal. Consulte
 [PORTAL_AUTOMATION_POC.md](PORTAL_AUTOMATION_POC.md).
 
@@ -114,8 +118,9 @@ não exporta HTML, tabela, cookies, tokens ou conteúdo fiscal. Consulte
 .\venv\Scripts\python.exe -m pytest tests -q
 ```
 
-A suíte cobre navegador visível, login manual, perfil/locks, destino, UNC, período, nomes,
-validação XML/PDF, janela desktop e ausência estrutural da arquitetura removida.
+A suíte cobre navegador visível, login manual, Dashboard, prioridade de CAPTCHA/sessão expirada,
+polling e cancelamento, sinais Qt, responsividade, perfil/locks, destino, UNC, período, nomes,
+validação XML/PDF, sanitização e ausência estrutural da arquitetura removida.
 
 ## Estrutura atual
 
