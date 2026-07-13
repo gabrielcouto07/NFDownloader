@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import threading
 
 import pytest
 
@@ -231,6 +232,24 @@ def test_browser_records_only_observed_hostname(tmp_path: Path) -> None:
 
     assert browser.observed_hosts == ("portal-exemplo.nfse.gov.br",)
     browser.close()
+
+
+def test_browser_rejects_playwright_access_from_another_thread(tmp_path: Path) -> None:
+    browser = BrowserManager(config(tmp_path))
+    errors = []
+
+    def read_page() -> None:
+        try:
+            _ = browser.page
+        except Exception as exc:
+            errors.append(exc)
+
+    thread = threading.Thread(target=read_page)
+    thread.start()
+    thread.join()
+
+    assert len(errors) == 1
+    assert "thread" in str(errors[0]).lower()
 
 
 def test_profile_rejects_personal_data_and_concurrent_use(tmp_path: Path) -> None:

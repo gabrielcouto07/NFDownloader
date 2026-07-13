@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import queue
+import threading
 import time
 from pathlib import Path
 
@@ -83,6 +84,23 @@ def test_detector_exception_emits_error_without_ending_worker(tmp_path: Path) ->
 
     assert len(errors) == 1
     assert worker._polling is False
+
+
+def test_detector_exception_does_not_request_application_quit(qapp, tmp_path: Path) -> None:
+    quit_signals = []
+    qapp.aboutToQuit.connect(lambda: quit_signals.append(True))
+    worker = PortalWorker(config(tmp_path))
+    worker._owner_thread_id = threading.get_ident()
+    worker._polling = True
+
+    class BrokenSession:
+        def current_state(self):
+            raise RuntimeError("synthetic detector failure")
+
+    worker.session = BrokenSession()  # type: ignore[assignment]
+    worker._poll_owned()
+
+    assert quit_signals == []
 
 
 def test_worker_logs_only_sanitized_structural_authentication_data(

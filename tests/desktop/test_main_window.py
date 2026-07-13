@@ -105,6 +105,26 @@ def test_session_expiration_disables_filters_again(qapp, tmp_path) -> None:
     window.close()
 
 
+def test_worker_finished_signal_does_not_close_main_window(qapp, tmp_path) -> None:
+    window, controller = make_window(tmp_path)
+    window.show()
+    controller.operation_finished.emit("authenticated_dashboard")
+    qapp.processEvents()
+
+    assert window.isVisible() is True
+    window.close()
+
+
+def test_browser_closed_status_does_not_close_main_window(qapp, tmp_path) -> None:
+    window, controller = make_window(tmp_path)
+    window.show()
+    controller.status_changed.emit("Fechado")
+    qapp.processEvents()
+
+    assert window.isVisible() is True
+    window.close()
+
+
 def test_operator_can_choose_writable_destination(qapp, tmp_path, monkeypatch) -> None:
     window, _ = make_window(tmp_path)
     destination = tmp_path / "selected"
