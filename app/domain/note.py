@@ -11,6 +11,8 @@ from decimal import Decimal
 class PortalNote:
     portal_id: str | None = None
     portal_key: str | None = None
+    detail_url: str | None = None
+    row_signature: str | None = None
     note_number: str | None = None
     generated_at: datetime | None = None
     issue_date: date | None = None
@@ -24,5 +26,6 @@ class PortalNote:
     is_cancelled: bool = False
     source_page: int | None = None
     row_index: int | None = None
+    visual_position: int | None = None
     xml_available: bool | None = None
     pdf_available: bool | None = None

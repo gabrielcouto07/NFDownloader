@@ -105,6 +105,31 @@ gravado em `desktop_auth_test.log`. Não houve traceback nem encerramento após 
 - observar loading, paginação, XML e PDF em etapa posterior;
 - implementar e validar download unitário somente depois da correção da divergência da tabela.
 
+## Reteste real da contagem após a correção
+
+Execução acompanhada em 13/07/2026, sem iniciar download:
+
+- período: um dia;
+- tabelas encontradas: 1;
+- `tbody`: 1;
+- linhas candidatas: 6;
+- linhas visíveis: 6;
+- linhas ocultas: 0;
+- linhas interpretadas: 6;
+- linhas descartadas: 0;
+- assinaturas únicas: 6;
+- notas finais: 6;
+- páginas processadas: 1.
+
+A causa foi confirmada por comparação sanitizada no DOM. O algoritmo anterior escolhia `href`
+como identidade nas seis linhas, mas havia somente um valor único. A deduplicação transformava
+assim seis notas em uma. A implementação nova rejeita a identidade repetida e usa os atributos
+estáveis/assinatura completa de cada linha; foram obtidas seis identidades únicas. Nenhum valor de
+`href`, dado fiscal, cookie ou token foi registrado.
+
+A igualdade desse período foi comprovada. A paginação com mais de uma página e os downloads XML/PDF
+continuam dependentes dos testes reais específicos antes da liberação do produto completo.
+
 ## Limites preservados
 
 - consulta implementada no worker, mas a contagem retornada ainda não é considerada definitiva;

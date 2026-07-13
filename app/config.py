@@ -30,6 +30,10 @@ class Settings(BaseSettings):
     portal_page_timeout_seconds: int = 60
     portal_auth_timeout_seconds: int = 300
     portal_auth_poll_interval_ms: int = 750
+    portal_results_stable_reads: int = 3
+    portal_results_poll_interval_ms: int = 250
+    portal_max_pages: int = 100
+    portal_max_notes: int = 10_000
     portal_download_timeout_seconds: int = 120
     portal_max_download_retries: int = 2
     portal_max_period_days: int = 30

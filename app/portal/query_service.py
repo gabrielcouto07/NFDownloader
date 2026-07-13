@@ -58,6 +58,8 @@ class PortalQueryService:
             on_status=on_status,
             on_progress=on_progress,
         )
+        if not filters.include_cancelled:
+            notes = tuple(note for note in notes if not note.is_cancelled)
         pages = max((note.source_page or 1 for note in notes), default=1)
         return QueryResult(notes=notes, pages=pages)
 

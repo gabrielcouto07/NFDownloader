@@ -1,10 +1,14 @@
 from datetime import date
 from pathlib import Path
 
+import pytest
+
 from app.domain.enums import DownloadFormat, NoteDirection
+from app.domain.note import PortalNote
 from app.domain.operation import QueryFilters
-from app.portal.models import PortalBrowserConfig
+from app.portal.models import PortalBrowserConfig, ResultTableState
 from app.portal.pages.received_notes_page import ReceivedNotesPage
+from app.portal.query_errors import QueryLayoutChanged
 
 
 class FakeLocator:
@@ -79,7 +83,8 @@ def test_realistic_row_is_converted_to_portal_note(tmp_path: Path) -> None:
         page_number=1,
         row_index=0,
     )
-    assert note.portal_id == "/notas/fixture-1"
+    assert note.portal_id is not None and note.portal_id.startswith("href:")
+    assert note.detail_url == "/notas/fixture-1"
     assert note.issuer_cnpj == "00746905000610"
     assert note.issuer_name == "Empresa Fictícia"
     assert note.competence == "07/2026"
@@ -100,3 +105,279 @@ def test_query_filter_period_validation_is_applied_before_browser_action() -> No
         assert "30 dias" in str(exc)
     else:
         raise AssertionError("período acima de 30 dias deveria falhar")
+
+
+class ElementLocator:
+    def __init__(self, elements=()):
+        self.elements = list(elements)
+
+    @property
+    def first(self):
+        return self.nth(0)
+
+    def count(self):
+        return len(self.elements)
+
+    def nth(self, index):
+        return self.elements[index]
+
+
+class FakeAction:
+    def __init__(self, attributes):
+        self.attributes = attributes
+
+    def get_attribute(self, name):
+        return self.attributes.get(name)
+
+
+class RealisticFakeRow:
+    def __init__(self, cells, *, action_attributes=None, visible=True):
+        self.cells = list(cells)
+        self.action = FakeAction(
+            action_attributes
+            or {"href": "javascript:void(0)", "onclick": "abrirModal()"}
+        )
+        self.visible = visible
+
+    def locator(self, selector):
+        if selector == "th,td":
+            return FakeLocator(texts=self.cells)
+        if selector in {
+            "a",
+            "a,button,[data-id],[data-chave],[data-key],[data-nfse]",
+        }:
+            return ElementLocator([self.action])
+        return ElementLocator()
+
+    def get_attribute(self, _name):
+        return None
+
+    def get_by_text(self, text, exact=True):
+        del exact
+        available = text == "Download XML"
+        return FakeLocator(texts=[text] if available else [])
+
+    def is_visible(self):
+        return self.visible
+
+
+class FakeTable:
+    HEADERS = [
+        "Geração",
+        "Emitida por",
+        "Competência",
+        "Preço Serviço",
+        "Situação",
+        "Ações",
+    ]
+
+    def __init__(self, rows):
+        self.rows = list(rows)
+
+    def count(self):
+        return 1
+
+    def is_visible(self):
+        return True
+
+    def locator(self, selector):
+        if selector == "tbody tr":
+            return ElementLocator(self.rows)
+        if selector in {"thead th", "thead th, tr th"}:
+            return FakeLocator(texts=self.HEADERS)
+        if selector == "tbody":
+            return ElementLocator([object()])
+        return ElementLocator()
+
+
+class FakeTablePage:
+    def __init__(self, rows):
+        self.table = FakeTable(rows)
+        self.table_locator_calls = 0
+
+    def locator(self, selector):
+        if selector == "table":
+            self.table_locator_calls += 1
+            return ElementLocator([self.table])
+        return ElementLocator()
+
+    def get_by_role(self, *_args, **_kwargs):
+        return ElementLocator()
+
+
+def realistic_cells(minute: int) -> list[str]:
+    return [
+        f"13/07/26 11:{minute:02d}",
+        "00.746.905/0006-10 - Empresa Fictícia",
+        "07/2026",
+        "R$ 81,55",
+        "Ativa",
+        "Ações",
+    ]
+
+
+def test_six_real_rows_with_repeated_action_href_remain_six_notes(tmp_path: Path) -> None:
+    rows = [RealisticFakeRow(realistic_cells(minute)) for minute in range(6)]
+    browser_page = FakeTablePage(rows)
+    notes_page = ReceivedNotesPage(browser_page, config(tmp_path))
+
+    notes = notes_page._read_rows(page_number=1)
+
+    assert len(notes) == 6
+    assert all(note.portal_id is None for note in notes)
+    assert len({notes_page._note_identity(note) for note in notes}) == 6
+    assert all(note.issuer_cnpj == "00746905000610" for note in notes)
+    assert all(str(note.service_value) == "81.55" for note in notes)
+
+
+def test_missing_or_invalid_optional_field_does_not_discard_note(tmp_path: Path) -> None:
+    rows = [
+        RealisticFakeRow(["data inválida", "", "", "valor?", "", "Ações"]),
+    ]
+    notes_page = ReceivedNotesPage(FakeTablePage(rows), config(tmp_path))
+
+    notes = notes_page._read_rows(page_number=1)
+
+    assert len(notes) == 1
+    assert notes[0].generated_at is None
+    assert notes[0].issuer_cnpj is None
+    assert notes[0].service_value is None
+
+
+def stable_state(count: int, token: str, *, no_results: bool = False) -> ResultTableState:
+    return ResultTableState(
+        result_count=count,
+        no_results=no_results,
+        loading_finished=True,
+        layout_changed=False,
+        session_expired=False,
+        captcha_required=False,
+        table_count=1,
+        tbody_count=1,
+        visible_count=count,
+        signature=(token,) if count else (),
+    )
+
+
+class SequencedStatePage(ReceivedNotesPage):
+    def __init__(self, states, page_config):
+        super().__init__(FakeTablePage([]), page_config)
+        self.states = iter(states)
+        self.capture_calls = 0
+
+    def _capture_result_state(self):
+        self.capture_calls += 1
+        return next(self.states)
+
+    def _wait_short(self):
+        pass
+
+
+def test_result_count_must_stabilize_before_reading(tmp_path: Path) -> None:
+    page_config = config(tmp_path)
+    page = SequencedStatePage(
+        [
+            stable_state(1, "old"),
+            stable_state(6, "new"),
+            stable_state(6, "new"),
+            stable_state(6, "new"),
+        ],
+        page_config,
+    )
+
+    state = page.wait_for_results_stable()
+
+    assert state.result_count == 6
+    assert page.capture_calls == 4
+
+
+def test_empty_table_also_waits_for_stability(tmp_path: Path) -> None:
+    empty = stable_state(0, "", no_results=True)
+    page = SequencedStatePage([empty, empty, empty], config(tmp_path))
+
+    state = page.wait_for_results_stable()
+
+    assert state.no_results is True
+    assert state.result_count == 0
+
+
+class FakeNext:
+    def __init__(self, owner):
+        self.owner = owner
+
+    def click(self):
+        self.owner.current += 1
+
+    def is_disabled(self):
+        return False
+
+    def get_attribute(self, _name):
+        return None
+
+    def locator(self, _selector):
+        return ElementLocator()
+
+
+class PaginatedNotesPage(ReceivedNotesPage):
+    def __init__(self, pages, page_config):
+        super().__init__(object(), page_config)
+        self.pages = pages
+        self.current = 0
+
+    def wait_for_results_stable(self):
+        notes = self.pages[self.current]
+        return stable_state(
+            len(notes),
+            "|".join(note.row_signature or "" for note in notes),
+        )
+
+    def _read_rows(self, page_number):
+        return [replace_note_page(note, page_number) for note in self.pages[self.current]]
+
+    def _next_control(self):
+        return FakeNext(self) if self.current + 1 < len(self.pages) else None
+
+    def _wait_page_change(self, _before):
+        pass
+
+
+def replace_note_page(note: PortalNote, page: int) -> PortalNote:
+    return PortalNote(
+        **{
+            **note.__dict__,
+            "source_page": page,
+        }
+    )
+
+
+def test_pagination_accumulates_pages_without_duplicating_notes(tmp_path: Path) -> None:
+    first = PortalNote(portal_id="A", row_signature="row-a")
+    duplicate = PortalNote(portal_id="B", row_signature="row-b")
+    last = PortalNote(portal_id="C", row_signature="row-c")
+    page = PaginatedNotesPage(
+        [[first, duplicate], [duplicate, last]],
+        config(tmp_path),
+    )
+
+    notes = page.collect_all()
+
+    assert [note.portal_id for note in notes] == ["A", "B", "C"]
+    assert [note.source_page for note in notes] == [1, 1, 2]
+
+
+def test_pagination_detects_repeated_page_instead_of_looping(tmp_path: Path) -> None:
+    note = PortalNote(portal_id="A", row_signature="same-page")
+    page = PaginatedNotesPage([[note], [note]], config(tmp_path))
+
+    with pytest.raises(QueryLayoutChanged, match="repetiu"):
+        page.collect_all()
+
+
+def test_table_locator_is_recreated_after_each_read(tmp_path: Path) -> None:
+    browser_page = FakeTablePage([RealisticFakeRow(realistic_cells(1))])
+    page = ReceivedNotesPage(browser_page, config(tmp_path))
+
+    page._read_rows(1)
+    page._read_rows(1)
+
+    assert browser_page.table_locator_calls >= 2
