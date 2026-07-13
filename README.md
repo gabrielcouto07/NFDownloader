@@ -2,6 +2,12 @@
 
 Aplicacao FastAPI local focada em download e organizacao de **NFS-e**, com foco principal em **recebidas**.
 
+> **Migracao controlada:** o fluxo operacional abaixo ainda descreve a integracao ADN/NSU
+> existente. A nova automacao do Portal Nacional esta limitada a uma POC isolada de navegador
+> visivel e login manual; ela nao consulta nem baixa notas. Consulte
+> [PORTAL_REFACTOR_ANALYSIS.md](PORTAL_REFACTOR_ANALYSIS.md) e
+> [PORTAL_AUTOMATION_POC.md](PORTAL_AUTOMATION_POC.md).
+
 O fluxo principal operacional e:
 
 1. iniciar o worker de sincronizacao em segundo plano pela home
