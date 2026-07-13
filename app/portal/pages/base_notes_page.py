@@ -156,6 +156,15 @@ class BaseNotesPage:
         return tuple(notes)
 
     def _menu_link(self) -> Any:
+        # The real portal renders a hidden mobile ``span`` with the same
+        # label. Prefer the observed stable href so Playwright never resolves
+        # that hidden duplicate.
+        try:
+            href_link = self.page.locator(f'a[href="{self.route_path}"]')
+            if href_link.count():
+                return href_link
+        except Exception:
+            pass
         try:
             link = self.page.get_by_role("link", name=self.menu_label, exact=True)
             if link.count():
