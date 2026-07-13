@@ -9,5 +9,12 @@ if not exist "%PYTHON%" (
     exit /b 1
 )
 
+call "%CD%\venv\Scripts\activate.bat"
+if errorlevel 1 (
+    echo Falha ao ativar o ambiente virtual.
+    pause
+    exit /b 1
+)
+
 "%PYTHON%" scripts\run_desktop.py
 if errorlevel 1 pause

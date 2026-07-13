@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QFileDialog,
@@ -22,6 +24,9 @@ from app.desktop.widgets.result_table import ResultTable
 from app.domain.enums import PortalStatus
 from app.downloads.destination import validate_writable_destination
 from app.persistence.repositories import SettingsRepository
+
+
+logger = logging.getLogger(__name__)
 
 
 class MainWindow(QMainWindow):
@@ -75,14 +80,15 @@ class MainWindow(QMainWindow):
         self._restore_destination()
 
     def _connect_signals(self) -> None:
-        self.connection_panel.open_requested.connect(self.portal_controller.open_portal)
-        self.connection_panel.close_requested.connect(self.portal_controller.close_portal)
+        self.connection_panel.open_requested.connect(self._open_portal)
+        self.connection_panel.close_requested.connect(self._close_portal)
         self.connection_panel.check_requested.connect(self.portal_controller.check_session)
         self.connection_panel.clear_requested.connect(self._confirm_clear_session)
         self.destination_panel.choose_requested.connect(self._choose_destination)
         self.portal_controller.status_changed.connect(self._on_portal_status)
         self.portal_controller.message_changed.connect(self._show_status_message)
         self.portal_controller.failed.connect(self._show_error)
+        self.portal_controller.error_occurred.connect(self._show_worker_error)
         self.portal_controller.browser_opened.connect(
             lambda: self.connection_panel.set_browser_open(True)
         )
@@ -90,6 +96,15 @@ class MainWindow(QMainWindow):
         self.portal_controller.authentication_failed.connect(self._on_authentication_failed)
         self.portal_controller.session_expired.connect(self._on_session_expired)
         self.query_button.clicked.connect(self._explain_query_boundary)
+
+    def _open_portal(self) -> None:
+        logger.info("Clique Abrir Portal recebido pela MainWindow.")
+        self.connection_panel.set_browser_open(True)
+        self.portal_controller.open_portal()
+
+    def _close_portal(self) -> None:
+        logger.info("Clique Fechar Portal recebido pela MainWindow.")
+        self.portal_controller.close_portal()
 
     def _restore_destination(self) -> None:
         saved = self.settings_repository.get("last_destination")
@@ -125,12 +140,14 @@ class MainWindow(QMainWindow):
             self.connection_panel.set_browser_open(True)
 
     def _on_authenticated(self) -> None:
+        logger.info("Signal authentication_detected recebido pela MainWindow.")
         self.connection_panel.set_authenticated()
         self.filter_panel.set_controls_enabled(True)
         self.query_button.setEnabled(True)
         message = "Painel autenticado detectado. Filtros liberados."
         self.connection_panel.set_message(message)
         self.statusBar().showMessage(message)
+        logger.info("Filtros e Consultar notas habilitados após autenticação.")
 
     def _on_authentication_failed(self, message: str) -> None:
         self.filter_panel.set_controls_enabled(False)
@@ -167,6 +184,11 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(message)
         QMessageBox.warning(self, "Fiscal Downloader", message)
 
+    def _show_worker_error(self, message: str, details: str) -> None:
+        del details  # Full sanitized traceback remains in logs/desktop_crash.log.
+        self.statusBar().showMessage(message)
+        QMessageBox.critical(self, "Erro interno do portal", message)
+
     def _apply_style(self) -> None:
         self.setStyleSheet(
             """
@@ -182,5 +204,6 @@ class MainWindow(QMainWindow):
         )
 
     def closeEvent(self, event) -> None:
+        logger.info("MainWindow.closeEvent chamado por encerramento explícito da interface.")
         self.portal_controller.shutdown()
         super().closeEvent(event)

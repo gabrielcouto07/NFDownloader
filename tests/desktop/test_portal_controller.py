@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import logging
+import queue
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QTimer, Signal, Slot
+from PySide6.QtCore import QThread, QTimer, Signal
 from PySide6.QtTest import QTest
 
 from app.desktop.controllers.portal_controller import PortalController, PortalWorker
@@ -47,6 +48,43 @@ def test_worker_emits_authentication_detected_only_once(tmp_path: Path) -> None:
     assert emissions == ["authenticated"]
 
 
+def test_dashboard_success_does_not_close_browser(tmp_path: Path) -> None:
+    worker = PortalWorker(config(tmp_path))
+
+    class BrowserStillOpen:
+        is_open = True
+        close_calls = 0
+
+        def close(self) -> None:
+            self.close_calls += 1
+
+    browser = BrowserStillOpen()
+    worker.browser = browser  # type: ignore[assignment]
+    worker._publish_snapshot(authenticated_snapshot())
+
+    assert browser.close_calls == 0
+    assert browser.is_open is True
+
+
+def test_detector_exception_emits_error_without_ending_worker(tmp_path: Path) -> None:
+    worker = PortalWorker(config(tmp_path))
+    worker._owner_thread_id = __import__("threading").get_ident()
+    worker._polling = True
+
+    class BrokenSession:
+        def current_state(self):
+            raise RuntimeError("synthetic detector failure")
+
+    worker.session = BrokenSession()  # type: ignore[assignment]
+    errors = []
+    worker.error_occurred.connect(lambda summary, details: errors.append((summary, details)))
+
+    worker._poll_owned()
+
+    assert len(errors) == 1
+    assert worker._polling is False
+
+
 def test_worker_logs_only_sanitized_structural_authentication_data(
     tmp_path: Path, caplog
 ) -> None:
@@ -68,13 +106,15 @@ def test_worker_logs_only_sanitized_structural_authentication_data(
     output = caplog.text
     assert "009020873000130" not in output
     assert "portal_contribuinte_heading" in output
-    assert "Autenticação confirmada" in output
+    assert "Dashboard confirmado" in output
 
 
-class SlowWorker(QObject):
+class SlowWorker(QThread):
     status_changed = Signal(str)
     message_changed = Signal(str)
     failed = Signal(str)
+    error_occurred = Signal(str, str)
+    finished = Signal()
     browser_opened = Signal()
     waiting_for_login = Signal()
     authentication_detected = Signal()
@@ -84,25 +124,35 @@ class SlowWorker(QObject):
     portal_error = Signal(str)
     operation_finished = Signal(str)
 
-    @Slot()
+    def __init__(self):
+        super().__init__()
+        self.commands = queue.Queue()
+
     def open_portal(self) -> None:
-        time.sleep(0.2)
+        self.commands.put("open")
 
-    @Slot()
     def close_portal(self) -> None:
-        pass
+        self.commands.put("close")
 
-    @Slot()
     def check_session(self) -> None:
-        pass
+        self.commands.put("check")
 
-    @Slot()
     def cancel_authentication(self) -> None:
-        pass
+        self.commands.put("cancel")
 
-    @Slot()
     def clear_session(self) -> None:
-        pass
+        self.commands.put("clear")
+
+    def shutdown_runtime(self) -> None:
+        self.commands.put("shutdown")
+
+    def run(self) -> None:
+        while True:
+            command = self.commands.get()
+            if command == "open":
+                time.sleep(0.2)
+            elif command == "shutdown":
+                return
 
 
 def test_worker_activity_does_not_block_qt_main_thread(qapp, tmp_path: Path) -> None:
@@ -115,5 +165,19 @@ def test_worker_activity_does_not_block_qt_main_thread(qapp, tmp_path: Path) -> 
 
         assert ui_ticks == ["responsive"]
         assert controller.thread.isRunning() is True
+        assert controller.worker is controller.thread
+    finally:
+        controller.shutdown()
+
+
+def test_thread_shutdown_does_not_request_application_quit(qapp, tmp_path: Path) -> None:
+    quit_signals = []
+    qapp.aboutToQuit.connect(lambda: quit_signals.append(True))
+    controller = PortalController(config(tmp_path))
+    try:
+        assert controller.thread.isRunning() is True
+        controller.shutdown()
+        assert controller.thread.isRunning() is False
+        assert quit_signals == []
     finally:
         controller.shutdown()

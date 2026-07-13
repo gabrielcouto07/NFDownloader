@@ -8,8 +8,12 @@ from pathlib import Path
 from PySide6.QtCore import QLockFile
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from app.config import Settings
+from app.config import PROJECT_ROOT, Settings
 from app.desktop.controllers.portal_controller import PortalController
+from app.desktop.crash_reporting import (
+    configure_desktop_logging,
+    install_global_exception_handlers,
+)
 from app.desktop.main_window import MainWindow
 from app.persistence import LocalDatabase, SettingsRepository
 from app.portal import PortalBrowserConfig
@@ -40,19 +44,34 @@ def build_main_window(settings: Settings) -> MainWindow:
 
 def run_application(argv: list[str] | None = None, *, settings: Settings | None = None) -> int:
     active_settings = settings or Settings()
-    logging.basicConfig(
-        level=getattr(logging, active_settings.log_level.upper(), logging.INFO),
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
     application = QApplication.instance() or QApplication(argv or [])
     application.setApplicationName(active_settings.app_name)
+    crash_log = PROJECT_ROOT / "logs" / "desktop_crash.log"
+    configure_desktop_logging(crash_log, active_settings.log_level)
+    install_global_exception_handlers(application, crash_log)
+    logger = logging.getLogger(__name__)
+    logger.info("QApplication criada.")
+    application.aboutToQuit.connect(
+        lambda: logger.info(
+            "QApplication.aboutToQuit emitido; janela principal ainda visível: %s.",
+            bool(getattr(application, "_main_window", None))
+            and application._main_window.isVisible(),
+        )
+    )
     lock = ApplicationLock(active_settings.get_application_lock_path())
     if not lock.acquire():
         QMessageBox.warning(None, active_settings.app_name, "Fiscal Downloader já está em execução.")
         return 2
     try:
         window = build_main_window(active_settings)
+        application._main_window = window  # type: ignore[attr-defined]
+        logger.info("MainWindow criada.")
         window.show()
+        logger.info("MainWindow exibida; event loop será iniciado.")
         return application.exec()
     finally:
+        window = locals().get("window")
+        if window is not None:
+            logger.info("Encerramento do desktop solicitado pelo event loop.")
+            window.portal_controller.shutdown()
         lock.release()

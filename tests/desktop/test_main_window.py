@@ -14,6 +14,7 @@ class FakePortalController(QObject):
     status_changed = Signal(str)
     message_changed = Signal(str)
     failed = Signal(str)
+    error_occurred = Signal(str, str)
     browser_opened = Signal()
     waiting_for_login = Signal()
     authentication_detected = Signal()
@@ -76,6 +77,7 @@ def test_dashboard_authentication_signal_enables_filters_and_keeps_window_respon
 ) -> None:
     window, controller = make_window(tmp_path)
 
+    window.show()
     controller.browser_opened.emit()
     controller.authentication_detected.emit()
     qapp.processEvents()
@@ -87,6 +89,7 @@ def test_dashboard_authentication_signal_enables_filters_and_keeps_window_respon
     assert window.filter_panel.date_from.isEnabled() is True
     assert window.filter_panel.received_radio.isEnabled() is True
     assert window.query_button.isEnabled() is True
+    assert window.isVisible() is True
     assert "Filtros liberados" in window.statusBar().currentMessage()
     window.close()
 

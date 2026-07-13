@@ -1,13 +1,16 @@
-"""Keep Playwright calls and authentication polling on one dedicated Qt thread."""
+"""Own the complete synchronous Playwright lifecycle in one Python QThread run."""
 
 from __future__ import annotations
 
 import logging
+import queue
+import threading
 import time
 from collections.abc import Callable
 
-from PySide6.QtCore import QMetaObject, QObject, QThread, QTimer, Qt, Signal, Slot
+from PySide6.QtCore import QObject, QThread, Signal
 
+from app.desktop.crash_reporting import log_worker_exception
 from app.domain.enums import PortalStatus
 from app.portal import BrowserManager, PortalBrowserConfig, PortalStateDetector, SessionManager
 from app.portal.exceptions import PortalError
@@ -17,10 +20,17 @@ from app.portal.models import PortalStateSnapshot
 logger = logging.getLogger(__name__)
 
 
-class PortalWorker(QObject):
+class PortalWorker(QThread):
+    """Run commands and polling in one long-lived Python call stack.
+
+    The synchronous Playwright runtime is created, queried and closed only from
+    ``run``. Public methods merely enqueue commands and never touch Playwright.
+    """
+
     status_changed = Signal(str)
     message_changed = Signal(str)
     failed = Signal(str)
+    error_occurred = Signal(str, str)
     browser_opened = Signal()
     waiting_for_login = Signal()
     authentication_detected = Signal()
@@ -35,133 +45,204 @@ class PortalWorker(QObject):
         config: PortalBrowserConfig,
         *,
         browser_factory: Callable[[PortalBrowserConfig], BrowserManager] = BrowserManager,
+        parent: QObject | None = None,
     ):
-        super().__init__()
+        super().__init__(parent)
         self.config = config
         self.browser_factory = browser_factory
         self.browser: BrowserManager | None = None
         self.session: SessionManager | None = None
-        self._poll_timer: QTimer | None = None
+        self._commands: queue.Queue[str] = queue.Queue()
+        self._polling = False
         self._poll_deadline = 0.0
+        self._next_poll_at = 0.0
         self._last_snapshot: PortalStateSnapshot | None = None
         self._authentication_emitted = False
+        self._owner_thread_id: int | None = None
+        logger.info("Worker do portal criado.")
 
-    @Slot()
     def open_portal(self) -> None:
-        try:
-            if self.browser is None:
-                self.browser = self.browser_factory(self.config)
-                detector = PortalStateDetector(self.config.allowed_hosts)
-                self.session = SessionManager(self.browser, detector)
-            self._reset_polling_state()
-            snapshot = self.session.open_for_manual_login()
-            self.browser_opened.emit()
-            self._publish_snapshot(snapshot)
-            if snapshot.status != PortalStatus.AUTHENTICATED_DASHBOARD:
-                self._start_polling()
-        except PortalError as exc:
-            self._report_portal_error(str(exc))
+        self._commands.put("open")
 
-    @Slot()
     def close_portal(self) -> None:
-        self._stop_polling()
+        self._commands.put("close")
+
+    def check_session(self) -> None:
+        self._commands.put("check")
+
+    def cancel_authentication(self) -> None:
+        self._commands.put("cancel")
+
+    def clear_session(self) -> None:
+        self._commands.put("clear")
+
+    def shutdown_runtime(self) -> None:
+        self._commands.put("shutdown")
+
+    def run(self) -> None:
+        self._owner_thread_id = threading.get_ident()
+        logger.info("Thread dedicada do portal iniciada.")
+        should_run = True
         try:
-            if self.browser is not None:
+            while should_run:
+                try:
+                    command = self._commands.get(timeout=self._command_timeout())
+                except queue.Empty:
+                    self._poll_owned()
+                    continue
+                should_run = self._execute_command(command)
+        except BaseException as exc:
+            self._report_runtime_exception("portal_thread.run", exc)
+        finally:
+            self._stop_polling("thread_shutdown")
+            self._close_browser_owned(emit_state=False)
+            logger.info("Thread dedicada do portal finalizada.")
+
+    def _command_timeout(self) -> float | None:
+        if not self._polling:
+            return None
+        return max(0.0, self._next_poll_at - time.monotonic())
+
+    def _execute_command(self, command: str) -> bool:
+        try:
+            if command == "open":
+                self._open_owned()
+            elif command == "close":
+                self._close_browser_owned(emit_state=True)
+            elif command == "check":
+                self._check_owned()
+            elif command == "cancel":
+                self._cancel_owned()
+            elif command == "clear":
+                self._clear_owned()
+            elif command == "shutdown":
+                return False
+            else:
+                raise RuntimeError("Comando interno do portal não reconhecido.")
+        except BaseException as exc:
+            self._report_runtime_exception(f"portal_command:{command}", exc)
+        return True
+
+    def _assert_owner_thread(self) -> None:
+        current = threading.get_ident()
+        if self._owner_thread_id is None or current != self._owner_thread_id:
+            raise RuntimeError("Acesso ao Playwright fora da thread proprietária.")
+
+    def _open_owned(self) -> None:
+        self._assert_owner_thread()
+        if self.browser is None:
+            self.browser = self.browser_factory(self.config)
+            detector = PortalStateDetector(self.config.allowed_hosts)
+            self.session = SessionManager(self.browser, detector)
+            logger.info("BrowserManager e sessão criados na thread dedicada.")
+        self._reset_authentication_state()
+        assert self.session is not None
+        snapshot = self.session.open_for_manual_login()
+        self.browser_opened.emit()
+        self._publish_snapshot(snapshot)
+        if snapshot.status == PortalStatus.AUTHENTICATED_DASHBOARD:
+            self._stop_polling("authenticated_dashboard")
+        else:
+            self._start_polling(reset_deadline=True)
+
+    def _close_browser_owned(self, *, emit_state: bool) -> None:
+        self._assert_owner_thread()
+        self._stop_polling("browser_close")
+        if self.browser is not None:
+            try:
                 self.browser.close()
-            self._last_snapshot = None
+            except BaseException as exc:
+                self._report_runtime_exception("browser.close", exc)
+        self._last_snapshot = None
+        if emit_state:
             self.status_changed.emit(PortalStatus.CLOSED.value)
             self.message_changed.emit("Abra o portal para começar.")
             self.operation_finished.emit("browser_closed")
-        except PortalError as exc:
-            self._report_portal_error(str(exc))
+            logger.info("Navegador fechado sem encerrar a aplicação.")
 
-    @Slot()
-    def check_session(self) -> None:
+    def _check_owned(self) -> None:
+        self._assert_owner_thread()
         if self.session is None:
             self.status_changed.emit(PortalStatus.CLOSED.value)
             self.message_changed.emit("Abra o portal para começar.")
             return
-        try:
-            snapshot = self.session.current_state()
-            self._publish_snapshot(snapshot)
-            if snapshot.status not in {
-                PortalStatus.AUTHENTICATED_DASHBOARD,
-                PortalStatus.SESSION_EXPIRED,
-                PortalStatus.CLOSED,
-            }:
-                self._start_polling(reset_deadline=False)
-        except PortalError as exc:
-            self._report_portal_error(str(exc))
+        snapshot = self.session.current_state()
+        self._publish_snapshot(snapshot)
+        if snapshot.status not in {
+            PortalStatus.AUTHENTICATED_DASHBOARD,
+            PortalStatus.SESSION_EXPIRED,
+            PortalStatus.CLOSED,
+        }:
+            self._start_polling(reset_deadline=False)
 
-    @Slot()
-    def cancel_authentication(self) -> None:
-        if self._poll_timer is not None and self._poll_timer.isActive():
-            self._stop_polling()
+    def _clear_owned(self) -> None:
+        self._assert_owner_thread()
+        self._stop_polling("session_clear")
+        if self.browser is None:
+            self.browser = self.browser_factory(self.config)
+        self.browser.clear_session()
+        self.status_changed.emit(PortalStatus.CLOSED.value)
+        self.message_changed.emit("Sessão local removida.")
+
+    def _cancel_owned(self) -> None:
+        self._assert_owner_thread()
+        if self._polling:
+            self._stop_polling("cancelled")
             message = "A espera pela autenticação foi cancelada."
             self.authentication_failed.emit(message)
             self.message_changed.emit(message)
             self.operation_finished.emit("cancelled")
 
-    @Slot()
-    def clear_session(self) -> None:
-        try:
-            self._stop_polling()
-            if self.browser is None:
-                self.browser = self.browser_factory(self.config)
-            self.browser.clear_session()
-            self.status_changed.emit(PortalStatus.CLOSED.value)
-            self.message_changed.emit("Sessão local removida.")
-        except PortalError as exc:
-            self._report_portal_error(str(exc))
-
-    @Slot()
-    def _poll_authentication(self) -> None:
-        if self.session is None:
-            self._stop_polling()
+    def _poll_owned(self) -> None:
+        self._assert_owner_thread()
+        if not self._polling or self.session is None:
             return
         try:
             snapshot = self.session.current_state()
             self._publish_snapshot(snapshot)
-            if snapshot.status in {
-                PortalStatus.AUTHENTICATED_DASHBOARD,
-                PortalStatus.SESSION_EXPIRED,
-                PortalStatus.CLOSED,
-            }:
-                self._stop_polling()
+            if snapshot.status == PortalStatus.AUTHENTICATED_DASHBOARD:
+                self._stop_polling("authenticated_dashboard")
+                return
+            if snapshot.status == PortalStatus.SESSION_EXPIRED:
+                self._stop_polling("session_expired")
+                return
+            if snapshot.status == PortalStatus.CLOSED:
+                self._stop_polling("browser_closed")
+                logger.info("Navegador fechado manualmente; aplicação permanece ativa.")
                 return
             if time.monotonic() >= self._poll_deadline:
-                self._stop_polling()
+                self._stop_polling("authentication_timeout")
                 message = "Tempo limite atingido enquanto aguardava o login manual."
                 self.authentication_failed.emit(message)
                 self.message_changed.emit(message)
                 self.operation_finished.emit("authentication_timeout")
-        except PortalError as exc:
-            self._stop_polling()
-            self._report_portal_error(str(exc))
+                return
+            self._next_poll_at = (
+                time.monotonic() + self.config.auth_poll_interval_ms / 1_000
+            )
+        except BaseException as exc:
+            self._stop_polling("detector_error")
+            self._report_runtime_exception("authentication_detector", exc)
 
-    def _ensure_timer(self) -> QTimer:
-        if self._poll_timer is None:
-            self._poll_timer = QTimer(self)
-            self._poll_timer.setInterval(self.config.auth_poll_interval_ms)
-            self._poll_timer.timeout.connect(self._poll_authentication)
-        return self._poll_timer
+    def _start_polling(self, *, reset_deadline: bool) -> None:
+        now = time.monotonic()
+        if reset_deadline or self._poll_deadline <= now:
+            self._poll_deadline = now + self.config.auth_timeout_seconds
+        self._next_poll_at = now + self.config.auth_poll_interval_ms / 1_000
+        self._polling = True
+        logger.info("Polling de autenticação iniciado.")
 
-    def _start_polling(self, *, reset_deadline: bool = True) -> None:
-        timer = self._ensure_timer()
-        if reset_deadline or self._poll_deadline <= time.monotonic():
-            self._poll_deadline = time.monotonic() + self.config.auth_timeout_seconds
-        if not timer.isActive():
-            timer.start()
+    def _stop_polling(self, reason: str) -> None:
+        if self._polling:
+            logger.info("Polling de autenticação finalizado: %s.", reason)
+        self._polling = False
 
-    def _stop_polling(self) -> None:
-        if self._poll_timer is not None:
-            self._poll_timer.stop()
-
-    def _reset_polling_state(self) -> None:
-        self._stop_polling()
+    def _reset_authentication_state(self) -> None:
+        self._stop_polling("restart")
         self._last_snapshot = None
         self._authentication_emitted = False
         self._poll_deadline = 0.0
+        self._next_poll_at = 0.0
 
     def _publish_snapshot(self, snapshot: PortalStateSnapshot) -> None:
         changed = snapshot != self._last_snapshot
@@ -179,6 +260,7 @@ class PortalWorker(QObject):
         status = snapshot.status
         if status == PortalStatus.WAITING_LOGIN:
             if changed:
+                logger.info("Página de Login detectada.")
                 self.waiting_for_login.emit()
             self.message_changed.emit(
                 "Aguardando login manual e seleção do certificado no navegador."
@@ -189,9 +271,15 @@ class PortalWorker(QObject):
             self.message_changed.emit("Login identificado com sucesso.")
             if not self._authentication_emitted:
                 self._authentication_emitted = True
-                logger.info("Autenticação confirmada.")
+                logger.info("Dashboard confirmado.")
                 self.authentication_detected.emit()
+                logger.info("Signal authentication_detected emitido.")
                 self.operation_finished.emit("authenticated_dashboard")
+                if self.browser is not None:
+                    logger.info(
+                        "Navegador permanece aberto após autenticação: %s.",
+                        self.browser.is_open,
+                    )
         elif status == PortalStatus.CAPTCHA_REQUIRED:
             if changed:
                 message = "Resolva a verificação no navegador; a sessão será reavaliada."
@@ -212,10 +300,13 @@ class PortalWorker(QObject):
             self.portal_error.emit(message)
             self.message_changed.emit(message)
 
-    def _report_portal_error(self, message: str) -> None:
+    def _report_runtime_exception(self, origin: str, exception: BaseException) -> None:
+        details = log_worker_exception(origin, exception)
+        summary = "Falha interna na automação do portal. A aplicação permanecerá aberta."
+        self._stop_polling("runtime_error")
         self.status_changed.emit(PortalStatus.PORTAL_ERROR.value)
-        self.portal_error.emit(message)
-        self.failed.emit(message)
+        self.portal_error.emit(summary)
+        self.error_occurred.emit(summary, details)
         self.operation_finished.emit("portal_error")
 
 
@@ -223,6 +314,7 @@ class PortalController(QObject):
     status_changed = Signal(str)
     message_changed = Signal(str)
     failed = Signal(str)
+    error_occurred = Signal(str, str)
     browser_opened = Signal()
     waiting_for_login = Signal()
     authentication_detected = Signal()
@@ -231,11 +323,6 @@ class PortalController(QObject):
     session_expired = Signal(str)
     portal_error = Signal(str)
     operation_finished = Signal(str)
-    _open_requested = Signal()
-    _close_requested = Signal()
-    _check_requested = Signal()
-    _cancel_requested = Signal()
-    _clear_requested = Signal()
 
     def __init__(
         self,
@@ -244,17 +331,13 @@ class PortalController(QObject):
         worker_factory: Callable[[PortalBrowserConfig], PortalWorker] = PortalWorker,
     ):
         super().__init__()
-        self.thread = QThread(self)
-        self.worker = worker_factory(config)
-        self.worker.moveToThread(self.thread)
-        self._open_requested.connect(self.worker.open_portal)
-        self._close_requested.connect(self.worker.close_portal)
-        self._check_requested.connect(self.worker.check_session)
-        self._cancel_requested.connect(self.worker.cancel_authentication)
-        self._clear_requested.connect(self.worker.clear_session)
+        self._portal_thread = worker_factory(config)
+        self.thread = self._portal_thread
+        self.worker = self._portal_thread
         self.worker.status_changed.connect(self.status_changed)
         self.worker.message_changed.connect(self.message_changed)
         self.worker.failed.connect(self.failed)
+        self.worker.error_occurred.connect(self.error_occurred)
         self.worker.browser_opened.connect(self.browser_opened)
         self.worker.waiting_for_login.connect(self.waiting_for_login)
         self.worker.authentication_detected.connect(self.authentication_detected)
@@ -263,30 +346,34 @@ class PortalController(QObject):
         self.worker.session_expired.connect(self.session_expired)
         self.worker.portal_error.connect(self.portal_error)
         self.worker.operation_finished.connect(self.operation_finished)
-        self.thread.start()
+        self.worker.finished.connect(self._on_thread_finished)
+        self.worker.start()
+        logger.info("Referência persistente da thread armazenada; thread iniciada.")
 
     def open_portal(self) -> None:
-        self._open_requested.emit()
+        self.worker.open_portal()
 
     def close_portal(self) -> None:
-        self._close_requested.emit()
+        self.worker.close_portal()
 
     def check_session(self) -> None:
-        self._check_requested.emit()
+        self.worker.check_session()
 
     def cancel_authentication(self) -> None:
-        self._cancel_requested.emit()
+        self.worker.cancel_authentication()
 
     def clear_session(self) -> None:
-        self._clear_requested.emit()
+        self.worker.clear_session()
 
-    def shutdown(self) -> None:
-        if not self.thread.isRunning():
-            return
-        QMetaObject.invokeMethod(
-            self.worker,
-            "close_portal",
-            Qt.ConnectionType.BlockingQueuedConnection,
-        )
-        self.thread.quit()
-        self.thread.wait(5_000)
+    def shutdown(self) -> bool:
+        if not self.worker.isRunning():
+            return True
+        logger.info("Encerramento explícito da thread do portal solicitado.")
+        self.worker.shutdown_runtime()
+        stopped = self.worker.wait(30_000)
+        if not stopped:
+            logger.error("A thread do portal não encerrou dentro do timeout seguro.")
+        return stopped
+
+    def _on_thread_finished(self) -> None:
+        logger.info("Signal thread.finished recebido sem fechar a aplicação.")

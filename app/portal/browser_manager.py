@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlsplit
@@ -32,9 +33,11 @@ class BrowserManager:
         self._guard = DedicatedProfileGuard(config.user_data_dir)
         self._closed = True
         self._observed_hosts: set[str] = set()
+        self._owner_thread_id = threading.get_ident()
 
     @property
     def page(self) -> Any | None:
+        self._assert_owner_thread()
         if self._page is None or self._page.is_closed():
             return None
         return self._page
@@ -49,6 +52,7 @@ class BrowserManager:
         return tuple(sorted(self._observed_hosts))
 
     def open(self) -> Any:
+        self._assert_owner_thread()
         if self.is_open:
             return self._page
         self.config.validate()
@@ -63,6 +67,7 @@ class BrowserManager:
                 self._factory = sync_playwright
             controller = self._factory()
             self._runtime = controller.start()
+            logger.info("Playwright iniciado na thread proprietária.")
             options: dict[str, Any] = {
                 "headless": False,
                 "slow_mo": self.config.action_delay_ms,
@@ -92,6 +97,7 @@ class BrowserManager:
             ) from exc
 
     def open_portal(self) -> Any:
+        self._assert_owner_thread()
         page = self.open()
         try:
             page.goto(
@@ -109,17 +115,20 @@ class BrowserManager:
 
     def open_inspector(self) -> None:
         """Pause in Playwright Inspector without collecting page contents."""
+        self._assert_owner_thread()
         page = self.page
         if page is None:
             raise PortalBrowserError("Abra o portal antes de iniciar a inspeção.")
         page.pause()
 
     def clear_session(self) -> None:
+        self._assert_owner_thread()
         if self.is_open:
             raise PortalBrowserError("Feche o portal antes de limpar a sessão.")
         self._guard.clear()
 
     def close(self) -> None:
+        self._assert_owner_thread()
         context = self._context
         runtime = self._runtime
         self._context = None
@@ -156,4 +165,10 @@ class BrowserManager:
             logger.warning(
                 "Navegação pausada em domínio ainda não autorizado: %s",
                 host,
+            )
+
+    def _assert_owner_thread(self) -> None:
+        if threading.get_ident() != self._owner_thread_id:
+            raise PortalBrowserError(
+                "O navegador só pode ser usado na thread em que o Playwright foi criado."
             )
