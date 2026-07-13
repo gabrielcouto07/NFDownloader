@@ -134,8 +134,6 @@ class MainWindow(QMainWindow):
             self.connection_panel.set_browser_open(False)
             self.filter_panel.set_controls_enabled(False)
             self.query_button.setEnabled(False)
-        elif status == PortalStatus.AUTHENTICATED_DASHBOARD.value:
-            self._on_authenticated()
         else:
             self.connection_panel.set_browser_open(True)
 

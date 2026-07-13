@@ -2,7 +2,7 @@
 
 ## Estado
 
-**DASHBOARD OBSERVADO; CORREÇÃO AUTOMATIZADA PRONTA PARA REVALIDAÇÃO NO DESKTOP.**
+**DASHBOARD OBSERVADO E RETESTE REAL PÓS-CORREÇÃO APROVADO.**
 
 Esta etapa não comprova consulta nem download. Nenhuma ação fiscal foi executada.
 
@@ -59,6 +59,23 @@ ou parâmetro de URL foi registrado.
 O botão `Consultar notas` está liberado para validar o estado visual solicitado, mas ainda não
 executa consulta nesta correção restrita.
 
+## Reteste real pós-correção
+
+- comando: `venv\\Scripts\\python.exe scripts\\run_desktop.py 2>&1 | Tee-Object -FilePath desktop_auth_test.log`;
+- login manual com certificado: concluído;
+- Dashboard real detectado em aproximadamente 16:41:51 BRT;
+- status observado no log: `authenticated_dashboard`;
+- marcadores estruturais encontrados: `Meus dados`, `Rascunhos` e o painel de últimas NFS-e;
+- `authentication_detected` recebido pela MainWindow;
+- filtros e `Consultar notas` habilitados;
+- navegador permaneceu aberto: `True`;
+- processo Python permaneceu ativo após a autenticação;
+- PowerShell permaneceu disponível para acompanhamento;
+- consulta e download: não executados.
+
+O log persistente foi gravado em `logs/desktop_crash.log`; o log da sessão acompanhada foi
+gravado em `desktop_auth_test.log`. Não houve traceback nem encerramento após o Dashboard.
+
 ## Testes automatizados
 
 - fixtures HTML sanitizadas: login, Dashboard, Dashboard sem marcador, CAPTCHA e sessão expirada;
@@ -68,9 +85,7 @@ executa consulta nesta correção restrita.
 
 ## Pendências da validação real
 
-- executar o desktop normal após esta correção;
-- confirmar que o mesmo Dashboard real é detectado em poucos segundos;
-- confirmar visualmente filtros e botão `Consultar notas` habilitados;
+- repetir a validação em outra sessão, se necessário;
 - executar novamente o Inspector separadamente e clicar em `Resume`;
 - navegar manualmente até Notas Recebidas em etapa posterior;
 - observar seletores reais de datas, filtro, loading, tabela, paginação, XML e PDF.
