@@ -1,0 +1,199 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from app.domain.enums import PortalStatus
+from app.portal.browser_manager import BrowserManager
+from app.portal.exceptions import PortalConfigurationError, PortalProfileError, PortalProfileInUseError
+from app.portal.models import PortalBrowserConfig
+from app.portal.profile_guard import DedicatedProfileGuard
+from app.portal.session_manager import SessionManager
+from app.portal.state_detector import PortalStateDetector
+
+
+class FakePage:
+    def __init__(self) -> None:
+        self.url = "about:blank"
+        self.closed = False
+        self.goto_calls: list[tuple[str, dict[str, object]]] = []
+        self.pause_calls = 0
+
+    def is_closed(self) -> bool:
+        return self.closed
+
+    def goto(self, url: str, **kwargs: object) -> None:
+        self.url = url
+        self.goto_calls.append((url, kwargs))
+
+    def pause(self) -> None:
+        self.pause_calls += 1
+
+
+class FakeContext:
+    def __init__(self) -> None:
+        self.pages = [FakePage()]
+        self.events: dict[str, object] = {}
+        self.closed = False
+
+    def set_default_timeout(self, timeout: int) -> None:
+        self.default_timeout = timeout
+
+    def set_default_navigation_timeout(self, timeout: int) -> None:
+        self.navigation_timeout = timeout
+
+    def on(self, event: str, callback: object) -> None:
+        self.events[event] = callback
+
+    def new_page(self) -> FakePage:
+        page = FakePage()
+        self.pages.append(page)
+        return page
+
+    def close(self) -> None:
+        if self.closed:
+            return
+        self.closed = True
+        for page in self.pages:
+            page.closed = True
+        callback = self.events.get("close")
+        if callable(callback):
+            callback()
+
+
+class FakeChromium:
+    def __init__(self, context: FakeContext) -> None:
+        self.context = context
+        self.calls: list[tuple[str, dict[str, object]]] = []
+
+    def launch_persistent_context(self, path: str, **kwargs: object) -> FakeContext:
+        self.calls.append((path, kwargs))
+        return self.context
+
+
+class FakeRuntime:
+    def __init__(self) -> None:
+        self.context = FakeContext()
+        self.chromium = FakeChromium(self.context)
+        self.stopped = False
+
+    def stop(self) -> None:
+        self.stopped = True
+
+
+class FakeController:
+    def __init__(self, runtime: FakeRuntime) -> None:
+        self.runtime = runtime
+
+    def start(self) -> FakeRuntime:
+        return self.runtime
+
+
+def config(tmp_path: Path, **overrides: object) -> PortalBrowserConfig:
+    values: dict[str, object] = {
+        "base_url": "https://portal-exemplo.nfse.gov.br/",
+        "allowed_hosts": ("nfse.gov.br",),
+        "user_data_dir": tmp_path / "profile",
+        "download_temp_dir": tmp_path / "downloads",
+        "headless": False,
+        "action_delay_ms": 0,
+        "page_timeout_seconds": 30,
+        "require_manual_login": True,
+        "keep_browser_open": True,
+    }
+    values.update(overrides)
+    return PortalBrowserConfig(**values)
+
+
+def test_browser_is_visible_persistent_and_closes_cleanly(tmp_path: Path) -> None:
+    browser_config = config(tmp_path)
+    runtime = FakeRuntime()
+    browser = BrowserManager(
+        browser_config,
+        playwright_factory=lambda: FakeController(runtime),
+    )
+
+    page = browser.open_portal()
+
+    path, options = runtime.chromium.calls[0]
+    assert path == str(browser_config.user_data_dir)
+    assert options["headless"] is False
+    assert options["accept_downloads"] is True
+    assert page.goto_calls[0][0] == browser_config.base_url
+    browser.close()
+    assert runtime.context.closed is True
+    assert runtime.stopped is True
+
+
+def test_login_remains_manual_and_confirmation_requires_allowed_domain(tmp_path: Path) -> None:
+    browser_config = config(tmp_path)
+    runtime = FakeRuntime()
+    browser = BrowserManager(
+        browser_config,
+        playwright_factory=lambda: FakeController(runtime),
+    )
+    session = SessionManager(browser, PortalStateDetector(browser_config.allowed_hosts))
+
+    waiting = session.open_for_manual_login()
+    confirmed = session.confirm_operator_login()
+
+    assert waiting.status == PortalStatus.WAITING_LOGIN
+    assert confirmed.status == PortalStatus.AUTHENTICATED
+    assert confirmed.evidence == "operator_confirmation"
+    assert not hasattr(runtime.context.pages[0], "fill")
+    browser.close()
+
+
+def test_inspector_is_explicit_and_does_not_collect_page_data(tmp_path: Path) -> None:
+    browser_config = config(tmp_path)
+    runtime = FakeRuntime()
+    browser = BrowserManager(
+        browser_config,
+        playwright_factory=lambda: FakeController(runtime),
+    )
+    browser.open()
+
+    browser.open_inspector()
+
+    assert runtime.context.pages[0].pause_calls == 1
+    browser.close()
+
+
+def test_unsafe_configuration_is_rejected(tmp_path: Path) -> None:
+    with pytest.raises(PortalConfigurationError):
+        config(tmp_path, headless=True).validate()
+    with pytest.raises(PortalConfigurationError):
+        config(tmp_path, require_manual_login=False).validate()
+    with pytest.raises(PortalConfigurationError):
+        config(tmp_path, base_url="https://example.org/").validate()
+    with pytest.raises(PortalConfigurationError):
+        config(tmp_path, base_url="https://portal-exemplo.nfse.gov.br/?secret=x").validate()
+
+
+def test_profile_rejects_personal_data_and_concurrent_use(tmp_path: Path) -> None:
+    personal = tmp_path / "personal"
+    personal.mkdir()
+    (personal / "History").write_text("browser data", encoding="utf-8")
+    with pytest.raises(PortalProfileError):
+        DedicatedProfileGuard(personal).acquire()
+
+    first = DedicatedProfileGuard(tmp_path / "dedicated")
+    second = DedicatedProfileGuard(tmp_path / "dedicated")
+    first.acquire()
+    try:
+        with pytest.raises(PortalProfileInUseError):
+            second.acquire()
+    finally:
+        first.release()
+
+
+def test_profile_can_be_cleared_only_when_marked(tmp_path: Path) -> None:
+    guard = DedicatedProfileGuard(tmp_path / "dedicated")
+    guard.acquire()
+    guard.release()
+    (guard.profile_dir / "session-data").write_text("local", encoding="utf-8")
+
+    guard.clear()
+
+    assert guard.profile_dir.exists() is False

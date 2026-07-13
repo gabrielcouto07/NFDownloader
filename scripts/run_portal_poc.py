@@ -1,7 +1,8 @@
-"""Run only the visible-browser and manual-login portal POC."""
+"""Run the accompanied browser/login POC, optionally with Inspector."""
 
 from __future__ import annotations
 
+import argparse
 import sys
 from pathlib import Path
 
@@ -11,54 +12,65 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from app.config import settings  # noqa: E402
-from app.portal_automation import (  # noqa: E402
+from app.portal import (  # noqa: E402
     BrowserManager,
+    MANUAL_LOGIN_MESSAGE,
     PortalBrowserConfig,
     PortalStateDetector,
     SessionManager,
 )
-from app.portal_automation.exceptions import PortalAutomationError  # noqa: E402
+from app.portal.diagnostics import write_inspection_checklist  # noqa: E402
+from app.portal.exceptions import PortalError  # noqa: E402
 
 
-def run() -> int:
-    """Open the portal, wait for the operator, and stop before any query."""
-    if not settings.portal_automation_enabled:
-        print(
-            "POC desativada. Defina PORTAL_AUTOMATION_ENABLED=true somente para esta validacao."
-        )
-        return 2
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="POC acompanhada do navegador do portal.")
+    parser.add_argument(
+        "--inspect",
+        action="store_true",
+        help="Abrir o Playwright Inspector sem capturar conteúdo da página.",
+    )
+    return parser.parse_args(argv)
 
-    manager: BrowserManager | None = None
+
+def run(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    browser: BrowserManager | None = None
     try:
         config = PortalBrowserConfig.from_app_settings(settings)
-        manager = BrowserManager(config)
-        detector = PortalStateDetector(config.allowed_hosts)
-        session = SessionManager(manager, detector)
-
-        print("POC controlada: navegador persistente e autenticacao manual.")
-        print("Esta execucao nao consulta, filtra ou baixa notas fiscais.")
+        config.validate()
+        browser = BrowserManager(config)
+        session = SessionManager(browser, PortalStateDetector(config.allowed_hosts))
         session.open_for_manual_login()
-        snapshot = session.wait_for_operator_confirmation()
-        print(
-            "Autenticacao registrada por confirmacao manual do operador "
-            f"no dominio permitido ({snapshot.host})."
-        )
-        print(
-            "POC concluida neste ponto. A autenticacao ainda nao e detectada por seletor do portal."
-        )
+        print(MANUAL_LOGIN_MESSAGE)
 
+        if args.inspect:
+            print(
+                "Use o Inspector apenas para observar atributos estáveis. "
+                "Não copie dados fiscais, cookies ou conteúdo de sessão."
+            )
+            browser.open_inspector()
+            checklist = write_inspection_checklist(
+                PROJECT_ROOT / "data" / "portal_diagnostics"
+            )
+            print(f"Checklist sem dados de página criado em: {checklist}")
+
+        input("Quando concluir o login, pressione ENTER para confirmar manualmente: ")
+        snapshot = session.confirm_operator_login()
+        print(f"Login confirmado pelo operador no domínio permitido: {snapshot.host}")
+        print("A POC termina sem consultar ou baixar notas.")
         if config.keep_browser_open:
-            input("Pressione ENTER para encerrar o navegador da POC: ")
+            input("Pressione ENTER para fechar o navegador: ")
         return 0
     except KeyboardInterrupt:
-        print("POC interrompida pelo operador.")
+        print("POC cancelada pelo operador.")
         return 130
-    except PortalAutomationError as exc:
-        print(f"POC nao concluida: {exc}")
+    except PortalError as exc:
+        print(f"POC não concluída: {exc}")
         return 1
     finally:
-        if manager is not None:
-            manager.close(force=True)
+        if browser is not None:
+            browser.close()
 
 
 if __name__ == "__main__":
