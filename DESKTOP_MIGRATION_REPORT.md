@@ -44,7 +44,7 @@ recuperável pela tag de rollback, não como código morto no produto.
 - baseline antes da remoção: `116 passed`;
 - gate da remoção: `18 passed`;
 - gate inicial do desktop: `22 passed`;
-- suíte final ampliada: `29 passed`;
+- suíte final ampliada: `30 passed`;
 - smoke da janela real em plataforma Qt offscreen: aprovado;
 - Chromium/Playwright já instalados e smoke de contexto persistente aprovado na etapa anterior;
 - tag `pre-portal-refactor-20260713`: confirmada.
