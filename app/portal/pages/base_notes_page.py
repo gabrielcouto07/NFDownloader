@@ -168,6 +168,21 @@ class BaseNotesPage:
         start = self._date_locator("#datainicio", "[name=datainicio]")
         end = self._date_locator("#datafim", "[name=datafim]")
         table = self._table()
+        # A route change can complete before the server-rendered controls are
+        # attached. Give the page a bounded structural wait so navigation is
+        # confirmed by the real controls, not by URL alone.
+        try:
+            timeout = self.config.page_timeout_seconds * 1000
+            self.page.wait_for_selector("#datainicio", timeout=timeout)
+            self.page.wait_for_selector("#datafim", timeout=timeout)
+            self.page.wait_for_selector("table", timeout=timeout)
+            start = self._date_locator("#datainicio", "[name=datainicio]")
+            end = self._date_locator("#datafim", "[name=datafim]")
+            table = self._table()
+        except Exception:
+            # Test doubles and portals that do not expose wait_for_selector
+            # still receive the deterministic count-based validation below.
+            pass
         if start.count() == 0 or end.count() == 0 or table.count() == 0:
             raise QueryLayoutChanged(
                 f"A estrutura de NFS-e {self.direction_name} parece ter mudado."

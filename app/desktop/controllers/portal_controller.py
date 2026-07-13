@@ -208,7 +208,11 @@ class PortalWorker(QThread):
             self.query_cancelled.emit()
             self.operation_finished.emit("query_cancelled")
         except QueryError as exc:
-            logger.warning("Consulta falhou em etapa esperada: %s", type(exc).__name__)
+            logger.warning(
+                "Consulta falhou em etapa esperada: %s - %s",
+                type(exc).__name__,
+                str(exc),
+            )
             self._worker_state = "error"
             if isinstance(exc, QuerySessionExpired):
                 self.session_expired.emit(str(exc))
