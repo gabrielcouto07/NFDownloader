@@ -1,7 +1,9 @@
 # Limpeza de segurança necessária
 
-Data da auditoria: 13/07/2026  
-Branch: `refactor/portal-automation`  
+Data da auditoria: 13/07/2026
+
+Branch: `refactor/portal-automation`
+
 Rollback confirmado: `pre-portal-refactor-20260713`
 
 ## Método seguro

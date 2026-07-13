@@ -1,7 +1,9 @@
 # Plano de limpeza do projeto
 
-Data: 13/07/2026  
-Branch: `refactor/portal-automation`  
+Data: 13/07/2026
+
+Branch: `refactor/portal-automation`
+
 Tag de rollback confirmada: `pre-portal-refactor-20260713`
 
 ## Princípios
