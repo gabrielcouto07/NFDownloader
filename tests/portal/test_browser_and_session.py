@@ -197,3 +197,16 @@ def test_profile_can_be_cleared_only_when_marked(tmp_path: Path) -> None:
     guard.clear()
 
     assert guard.profile_dir.exists() is False
+
+
+def test_profile_created_by_poc_is_migrated_without_accepting_personal_profile(tmp_path: Path) -> None:
+    profile = tmp_path / "legacy-poc-profile"
+    profile.mkdir()
+    (profile / ".nfdownloader-profile").write_text("owned", encoding="utf-8")
+    (profile / "Default").mkdir()
+    guard = DedicatedProfileGuard(profile)
+
+    guard.acquire()
+    guard.release()
+
+    assert (profile / ".fiscal-downloader-profile").is_file()

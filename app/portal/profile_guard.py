@@ -11,6 +11,7 @@ from app.portal.exceptions import PortalProfileError, PortalProfileInUseError
 
 
 PROFILE_MARKER = ".fiscal-downloader-profile"
+LEGACY_PROFILE_MARKER = ".nfdownloader-profile"
 PROFILE_LOCK = ".fiscal-downloader-profile.lock"
 
 
@@ -40,12 +41,13 @@ class DedicatedProfileGuard:
             raise PortalProfileError("O perfil do navegador deve ficar em disco local.")
         self.profile_dir.mkdir(parents=True, exist_ok=True)
         marker = self.profile_dir / PROFILE_MARKER
+        legacy_marker = self.profile_dir / LEGACY_PROFILE_MARKER
         foreign_entries = {
             entry.name
             for entry in self.profile_dir.iterdir()
-            if entry.name not in {PROFILE_MARKER, PROFILE_LOCK}
+            if entry.name not in {PROFILE_MARKER, LEGACY_PROFILE_MARKER, PROFILE_LOCK}
         }
-        if foreign_entries and not marker.is_file():
+        if foreign_entries and not marker.is_file() and not legacy_marker.is_file():
             raise PortalProfileError(
                 "Escolha uma pasta vazia e dedicada; o perfil pessoal não pode ser usado."
             )
@@ -80,9 +82,10 @@ class DedicatedProfileGuard:
         if self._handle is not None:
             raise PortalProfileError("Feche o portal antes de limpar a sessão.")
         marker = self.profile_dir / PROFILE_MARKER
+        legacy_marker = self.profile_dir / LEGACY_PROFILE_MARKER
         if not self.profile_dir.exists():
             return
-        if is_remote_path(self.profile_dir) or not marker.is_file():
+        if is_remote_path(self.profile_dir) or not (marker.is_file() or legacy_marker.is_file()):
             raise PortalProfileError("A pasta não foi reconhecida como perfil do aplicativo.")
         try:
             shutil.rmtree(self.profile_dir)
