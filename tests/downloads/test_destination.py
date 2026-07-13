@@ -24,3 +24,15 @@ def test_file_is_rejected_as_destination(tmp_path: Path) -> None:
 
 def test_unc_syntax_is_supported_when_share_is_reachable() -> None:
     assert is_supported_destination(r"\\server\share\fiscal") is True
+
+
+def test_destination_without_write_permission_is_rejected(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(
+        "app.downloads.destination.tempfile.mkstemp",
+        lambda *args, **kwargs: (_ for _ in ()).throw(PermissionError()),
+    )
+
+    result = validate_writable_destination(tmp_path)
+
+    assert result.valid is False
+    assert "não permite gravação" in result.message
