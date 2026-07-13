@@ -20,7 +20,10 @@ from app.portal import (  # noqa: E402
     PortalStateDetector,
     SessionManager,
 )
-from app.portal.diagnostics import write_inspection_checklist  # noqa: E402
+from app.portal.diagnostics import (  # noqa: E402
+    write_inspection_checklist,
+    write_safe_runtime_inventory,
+)
 from app.portal.exceptions import PortalError  # noqa: E402
 
 
@@ -58,6 +61,13 @@ def run(argv: list[str] | None = None) -> int:
 
         input("Quando concluir o login, pressione ENTER para confirmar manualmente: ")
         snapshot = session.confirm_operator_login()
+        if args.inspect and browser.page is not None:
+            inventory = write_safe_runtime_inventory(
+                browser.page,
+                settings.get_portal_diagnostics_dir(),
+                observed_hosts=browser.observed_hosts,
+            )
+            print(f"Inventário estrutural sanitizado criado em: {inventory}")
         print(f"Confirmação do operador registrada no domínio: {snapshot.host}")
         print(f"Estado conservador: {snapshot.status.value}")
         print("Domínios observados (sem caminhos ou parâmetros):")
