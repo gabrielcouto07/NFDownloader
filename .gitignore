@@ -43,6 +43,9 @@ env/
 # Dados locais
 data/xmls/
 data/nfse_runtime/
+data/browser_profile/
+data/downloads_temp/
+data/portal_diagnostics/
 data/*.db
 data/*.db-shm
 data/*.db-wal

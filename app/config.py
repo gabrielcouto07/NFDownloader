@@ -92,6 +92,23 @@ class Settings(BaseSettings):
     real_nsu_retry_cooldown_minutes: int = 5
     allow_admin_nsu_reset: bool = False
 
+    # POC do Portal Nacional da NFS-e. Desativada e sem URL presumida por padrao.
+    portal_automation_enabled: bool = False
+    portal_base_url: str = ""
+    portal_allowed_hosts: str = "nfse.gov.br"
+    portal_browser: str = "chromium"
+    portal_headless: bool = False
+    portal_user_data_dir: str = "./data/browser_profile"
+    portal_download_temp_dir: str = "./data/downloads_temp"
+    portal_action_delay_ms: int = 300
+    portal_download_timeout_seconds: int = 120
+    portal_page_timeout_seconds: int = 60
+    portal_max_download_retries: int = 2
+    portal_max_notes_per_operation: int = 500
+    portal_max_period_days: int = 30
+    portal_require_manual_login: bool = True
+    portal_keep_browser_open: bool = True
+
     model_config = SettingsConfigDict(
         env_file=PROJECT_ROOT / ".env",
         env_file_encoding="utf-8",
@@ -278,6 +295,14 @@ class Settings(BaseSettings):
     def get_nfse_runtime_dir(self) -> Path:
         """Return the local technical runtime area kept outside the shared NFSE tree."""
         return (PROJECT_ROOT / "data" / "nfse_runtime").resolve()
+
+    def get_portal_user_data_dir(self) -> Path:
+        """Return the dedicated local profile used only by portal automation."""
+        return self.resolve_path(self.portal_user_data_dir)
+
+    def get_portal_download_temp_dir(self) -> Path:
+        """Return the local staging directory reserved for browser downloads."""
+        return self.resolve_path(self.portal_download_temp_dir)
 
     def get_nfse_state_dir(self) -> Path:
         """Return the shared state folder outside the final NFSE tree."""
