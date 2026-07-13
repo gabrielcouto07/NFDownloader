@@ -20,6 +20,8 @@ Disponível:
 - polling de autenticação fora da thread principal da interface;
 - limpeza confirmada da sessão local;
 - filtros visuais de tipo, período, formato e notas canceladas;
+- consulta assistida de Notas Recebidas/Emitidas no worker do Playwright;
+- leitura sanitizada da tabela e exibição das notas encontradas na interface;
 - período máximo validado em 30 dias;
 - seleção e validação de pasta local, mapeada ou UNC acessível;
 - SQLite local somente para histórico/preferências da nova arquitetura;
@@ -29,14 +31,13 @@ Disponível:
 
 Ainda não disponível:
 
-- consulta de notas;
-- leitura da tabela e paginação;
+- validação de paginação completa em todos os layouts do portal;
 - download de XML ou PDF;
 - empacotamento PyInstaller.
 
 Os filtros e o botão `Consultar notas` são liberados quando o Dashboard autenticado é detectado.
-O botão ainda não executa consulta nesta correção: navegação, filtro, tabela e download continuam
-fora deste escopo e não são simulados.
+A consulta navega para a tela selecionada, preenche as datas, aciona `Filtrar` e exibe a tabela
+retornada pelo portal. O download ainda não é iniciado nesta etapa.
 
 ## Instalação no Windows
 
@@ -94,8 +95,10 @@ Nenhum servidor HTTP ou Uvicorn é iniciado.
 4. Resolva manualmente qualquer verificação apresentada.
 5. Aguarde a detecção automática do Dashboard; o status muda para `Autenticado` e os filtros são
    liberados em poucos segundos.
-6. `Verificar sessão` apenas força uma leitura imediata, sem confirmação manual de login.
-7. Escolha uma pasta de destino e feche o portal pelo aplicativo ao terminar.
+6. Escolha o período e clique em `Consultar notas`; o aplicativo tenta abrir a tela de recebidas ou
+   emitidas e mostra os resultados na tabela.
+7. `Verificar sessão` apenas força uma leitura imediata, sem confirmação manual de login.
+8. Escolha uma pasta de destino e feche o portal pelo aplicativo ao terminar.
 
 O login continua integralmente humano. Somente a detecção do resultado da autenticação é
 automática e usa a rota `/EmissorNacional/Dashboard`, ausência da tela de login e pelo menos um

@@ -2,9 +2,10 @@
 
 ## Estado
 
-**DASHBOARD OBSERVADO E RETESTE REAL PÓS-CORREÇÃO APROVADO.**
+**DASHBOARD E PRIMEIRA CONSULTA REAL OBSERVADOS; DOWNLOAD AINDA NÃO IMPLEMENTADO.**
 
-Esta etapa não comprova consulta nem download. Nenhuma ação fiscal foi executada.
+A consulta foi executada em Notas Recebidas para um único dia. Nenhuma ação de download foi
+executada.
 
 ## Execução acompanhada de 13/07/2026
 
@@ -56,8 +57,8 @@ ou parâmetro de URL foi registrado.
 - Playwright e polling permanecem fora da thread principal do PySide6;
 - logs contêm horário, estado, URL sanitizada e nomes funcionais dos marcadores.
 
-O botão `Consultar notas` está liberado para validar o estado visual solicitado, mas ainda não
-executa consulta nesta correção restrita.
+O botão `Consultar notas` permanece liberado somente após a autenticação e envia os filtros ao
+worker do portal. A leitura está limitada ao resultado estrutural observado e não inicia downloads.
 
 ## Reteste real pós-correção
 
@@ -79,21 +80,35 @@ gravado em `desktop_auth_test.log`. Não houve traceback nem encerramento após 
 ## Testes automatizados
 
 - fixtures HTML sanitizadas: login, Dashboard, Dashboard sem marcador, CAPTCHA e sessão expirada;
-- resultado atual: `55 passed`;
+- resultado atual: `75 passed`;
 - `pip check`: aprovado;
 - portal real não é acessado pela suíte.
+
+## Consulta acompanhada em 13/07/2026
+
+- tela: `https://www.nfse.gov.br/EmissorNacional/Notas/Recebidas`;
+- período informado: um único dia, sem registrar dados fiscais;
+- campos confirmados: `#datainicio` e `#datafim`;
+- botão confirmado: `Filtrar` (`button[type=submit]` com texto contextual);
+- tabela observada: seis células por linha, com geração, emitente, competência, valor, situação e ações;
+- resultado exibido no desktop: 1 linha retornada pela leitura atual;
+- divergência observada: o navegador exibiu mais linhas na mesma tela durante a consulta, portanto a
+  leitura/paginação ainda precisa de nova validação antes de ser considerada completa;
+- download XML/PDF: não iniciado;
+- navegador permaneceu visível e o desktop permaneceu responsivo.
 
 ## Pendências da validação real
 
 - repetir a validação em outra sessão, se necessário;
 - executar novamente o Inspector separadamente e clicar em `Resume`;
-- navegar manualmente até Notas Recebidas em etapa posterior;
-- observar seletores reais de datas, filtro, loading, tabela, paginação, XML e PDF.
+- confirmar a leitura de todas as linhas visíveis e a paginação em mais de um resultado;
+- observar loading, paginação, XML e PDF em etapa posterior;
+- implementar e validar download unitário somente depois da correção da divergência da tabela.
 
 ## Limites preservados
 
-- nenhuma consulta implementada;
-- nenhuma navegação automática para Notas Recebidas;
+- consulta implementada no worker, mas a contagem retornada ainda não é considerada definitiva;
+- navegação assistida para Notas Recebidas/Emitidas;
 - nenhum download XML/PDF;
 - nenhum download em lote;
 - nenhuma automação de certificado, senha, Gov.br, MFA ou CAPTCHA;
