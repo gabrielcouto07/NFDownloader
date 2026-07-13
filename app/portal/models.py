@@ -20,20 +20,26 @@ class PortalStateSnapshot:
 
 @dataclass(frozen=True)
 class PortalBrowserConfig:
+    automation_enabled: bool
     base_url: str
     allowed_hosts: tuple[str, ...]
     user_data_dir: Path
     download_temp_dir: Path
+    diagnostics_dir: Path
     browser: str = "chromium"
     headless: bool = False
     action_delay_ms: int = 300
     page_timeout_seconds: int = 60
+    download_timeout_seconds: int = 120
+    max_download_retries: int = 2
+    max_period_days: int = 30
     require_manual_login: bool = True
     keep_browser_open: bool = True
 
     @classmethod
     def from_app_settings(cls, source: Any) -> "PortalBrowserConfig":
         config = cls(
+            automation_enabled=bool(source.portal_automation_enabled),
             base_url=str(source.portal_base_url).strip(),
             allowed_hosts=tuple(
                 item.strip().lower().rstrip(".")
@@ -42,16 +48,22 @@ class PortalBrowserConfig:
             ),
             user_data_dir=source.get_portal_user_data_dir(),
             download_temp_dir=source.get_portal_download_temp_dir(),
+            diagnostics_dir=source.get_portal_diagnostics_dir(),
             browser=str(source.portal_browser).strip().lower(),
             headless=bool(source.portal_headless),
             action_delay_ms=int(source.portal_action_delay_ms),
             page_timeout_seconds=int(source.portal_page_timeout_seconds),
+            download_timeout_seconds=int(source.portal_download_timeout_seconds),
+            max_download_retries=int(source.portal_max_download_retries),
+            max_period_days=int(source.portal_max_period_days),
             require_manual_login=bool(source.portal_require_manual_login),
             keep_browser_open=bool(source.portal_keep_browser_open),
         )
         return config
 
     def validate(self) -> None:
+        if not self.automation_enabled:
+            raise PortalConfigurationError("A automação do portal está desativada.")
         parsed = urlsplit(self.base_url)
         host = (parsed.hostname or "").lower().rstrip(".")
         if parsed.scheme.lower() != "https" or not host:
@@ -62,9 +74,7 @@ class PortalBrowserConfig:
             raise PortalConfigurationError(
                 "A URL do portal não pode conter credenciais, parâmetros ou fragmentos."
             )
-        if not self.allowed_hosts or not any(
-            host == allowed or host.endswith(f".{allowed}") for allowed in self.allowed_hosts
-        ):
+        if not self.allowed_hosts or not self.is_host_allowed(host):
             raise PortalConfigurationError("A URL configurada está fora dos domínios permitidos.")
         if self.browser not in {"chromium", "chrome", "msedge"}:
             raise PortalConfigurationError("Use Chromium, Chrome ou Edge.")
@@ -72,7 +82,17 @@ class PortalBrowserConfig:
             raise PortalConfigurationError("O navegador deve permanecer visível.")
         if not self.require_manual_login:
             raise PortalConfigurationError("O login deve permanecer manual.")
-        if self.action_delay_ms < 0 or self.page_timeout_seconds <= 0:
+        if (
+            self.action_delay_ms < 0
+            or self.page_timeout_seconds <= 0
+            or self.download_timeout_seconds <= 0
+            or self.max_download_retries < 0
+            or self.max_period_days <= 0
+        ):
             raise PortalConfigurationError("Os tempos configurados são inválidos.")
         if self.user_data_dir.resolve() == self.download_temp_dir.resolve():
             raise PortalConfigurationError("Perfil e temporários devem usar pastas diferentes.")
+
+    def is_host_allowed(self, host: str) -> bool:
+        normalized = host.lower().rstrip(".")
+        return normalized in self.allowed_hosts

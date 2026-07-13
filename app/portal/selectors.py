@@ -12,10 +12,12 @@ from datetime import date
 @dataclass(frozen=True)
 class PortalSelector:
     name: str
+    page: str
     purpose: str
     primary_strategy: str | None = None
     safe_fallback: str | None = None
     last_validated_on: date | None = None
+    required: bool = True
 
     @property
     def confirmed(self) -> bool:
@@ -23,23 +25,25 @@ class PortalSelector:
 
 
 INSPECTION_TARGETS = tuple(
-    PortalSelector(name=name, purpose=purpose)
-    for name, purpose in (
-        ("authenticated_page", "Identificar a tela após o login manual"),
-        ("received_notes", "Navegar para notas recebidas"),
-        ("issued_notes", "Navegar para notas emitidas"),
-        ("date_from", "Campo de data inicial"),
-        ("date_to", "Campo de data final"),
-        ("filter_button", "Aplicar os filtros do portal"),
-        ("results_table", "Tabela de resultados"),
-        ("result_row", "Linha de uma nota"),
-        ("next_page", "Avançar a paginação"),
-        ("download_menu", "Menu de ações da nota"),
-        ("xml_action", "Ação normal de XML"),
-        ("pdf_action", "Ação normal de PDF"),
-        ("loading", "Estado de carregamento"),
-        ("empty_results", "Resultado vazio"),
-        ("session_expired", "Sessão expirada"),
-        ("human_verification", "Verificação que exige ação humana"),
+    PortalSelector(name=name, page=page, purpose=purpose, required=required)
+    for name, page, purpose, required in (
+        ("authenticated_page", "authenticated", "Identificar a tela após o login manual", True),
+        ("internal_navigation", "authenticated", "Confirmar a navegação interna", True),
+        ("received_notes", "navigation", "Navegar para notas recebidas", True),
+        ("issued_notes", "navigation", "Navegar para notas emitidas", False),
+        ("date_from", "received_notes", "Campo de data inicial", True),
+        ("date_to", "received_notes", "Campo de data final", True),
+        ("filter_button", "received_notes", "Aplicar os filtros do portal", True),
+        ("results_table", "received_notes", "Tabela de resultados", True),
+        ("result_row", "received_notes", "Linha de uma nota", True),
+        ("next_page", "received_notes", "Avançar a paginação", False),
+        ("download_menu", "received_notes", "Menu de ações da nota", True),
+        ("xml_action", "received_notes", "Ação normal de XML", True),
+        ("pdf_action", "received_notes", "Ação normal de PDF", True),
+        ("loading", "received_notes", "Estado de carregamento", False),
+        ("empty_results", "received_notes", "Resultado vazio", True),
+        ("session_expired", "global", "Sessão expirada", True),
+        ("human_verification", "global", "Verificação que exige ação humana", True),
+        ("portal_error", "global", "Erro geral do portal", True),
     )
 )

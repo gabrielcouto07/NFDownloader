@@ -12,6 +12,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from app.config import settings  # noqa: E402
+from app.domain.enums import PortalStatus  # noqa: E402
 from app.portal import (  # noqa: E402
     BrowserManager,
     MANUAL_LOGIN_MESSAGE,
@@ -51,13 +52,19 @@ def run(argv: list[str] | None = None) -> int:
             )
             browser.open_inspector()
             checklist = write_inspection_checklist(
-                PROJECT_ROOT / "data" / "portal_diagnostics"
+                settings.get_portal_diagnostics_dir()
             )
             print(f"Checklist sem dados de página criado em: {checklist}")
 
         input("Quando concluir o login, pressione ENTER para confirmar manualmente: ")
         snapshot = session.confirm_operator_login()
-        print(f"Login confirmado pelo operador no domínio permitido: {snapshot.host}")
+        print(f"Confirmação do operador registrada no domínio: {snapshot.host}")
+        print(f"Estado conservador: {snapshot.status.value}")
+        print("Domínios observados (sem caminhos ou parâmetros):")
+        for host in browser.observed_hosts:
+            print(f"- {host}")
+        if snapshot.status != PortalStatus.AUTHENTICATED:
+            print("Autenticação automática ainda não comprovada por elementos validados.")
         print("A POC termina sem consultar ou baixar notas.")
         if config.keep_browser_open:
             input("Pressione ENTER para fechar o navegador: ")

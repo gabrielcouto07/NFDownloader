@@ -57,14 +57,17 @@ O `.env` é opcional e nunca deve ser versionado. Para configurar o portal:
 Copy-Item .env.example .env
 ```
 
-Confirme manualmente a URL operacional com o time fiscal e preencha apenas:
+A URL operacional confirmada é:
 
 ```env
-PORTAL_BASE_URL=https://endereco-confirmado-do-portal.nfse.gov.br/
+PORTAL_BASE_URL=https://www.nfse.gov.br/EmissorNacional/Login
 ```
 
 Não inclua usuário, senha, token ou parâmetro na URL. O domínio precisa pertencer à lista
 `PORTAL_ALLOWED_HOSTS`.
+
+As configurações de timeout, perfil, temporários, diagnósticos, retries e período máximo estão
+documentadas em `.env.example`. Não existem aliases duplicados para os domínios permitidos.
 
 ## Iniciar o desktop
 

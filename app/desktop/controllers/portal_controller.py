@@ -42,7 +42,7 @@ class PortalWorker(QObject):
                 "Faça login e selecione o certificado no navegador."
             )
         except PortalError as exc:
-            self.status_changed.emit(PortalStatus.ERROR.value)
+            self.status_changed.emit(PortalStatus.PORTAL_ERROR.value)
             self.failed.emit(str(exc))
 
     @Slot()
@@ -53,7 +53,7 @@ class PortalWorker(QObject):
             self.status_changed.emit(PortalStatus.CLOSED.value)
             self.message_changed.emit("Abra o portal para começar.")
         except PortalError as exc:
-            self.status_changed.emit(PortalStatus.ERROR.value)
+            self.status_changed.emit(PortalStatus.PORTAL_ERROR.value)
             self.failed.emit(str(exc))
 
     @Slot()
@@ -74,9 +74,14 @@ class PortalWorker(QObject):
                 raise PortalError("Abra o portal para começar.")
             snapshot = self.session.confirm_operator_login()
             self.status_changed.emit(snapshot.status.value)
-            self.message_changed.emit("Login identificado com confirmação do operador.")
+            if snapshot.status == PortalStatus.AUTHENTICATED:
+                self.message_changed.emit("Login identificado com sucesso.")
+            else:
+                self.message_changed.emit(
+                    "Confirmação registrada; aguardando evidência validada do portal."
+                )
         except PortalError as exc:
-            self.status_changed.emit(PortalStatus.ERROR.value)
+            self.status_changed.emit(PortalStatus.PORTAL_ERROR.value)
             self.failed.emit(str(exc))
 
     @Slot()

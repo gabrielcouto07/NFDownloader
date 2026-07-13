@@ -5,10 +5,16 @@ from enum import Enum
 
 class PortalStatus(str, Enum):
     CLOSED = "Fechado"
+    OPEN = "Aberto"
     WAITING_LOGIN = "Aguardando login"
+    AUTHENTICATION_IN_PROGRESS = "Autenticação em andamento"
+    CAPTCHA_REQUIRED = "Verificação necessária"
     AUTHENTICATED = "Autenticado"
+    RECEIVED_NOTES_PAGE = "Notas Recebidas"
+    ISSUED_NOTES_PAGE = "Notas Emitidas"
     SESSION_EXPIRED = "Sessão expirada"
-    ERROR = "Erro"
+    PORTAL_ERROR = "Erro do portal"
+    LAYOUT_CHANGED = "Portal alterado"
 
 
 class NoteDirection(str, Enum):

@@ -19,6 +19,7 @@ class FakePage:
         self.closed = False
         self.goto_calls: list[tuple[str, dict[str, object]]] = []
         self.pause_calls = 0
+        self.events: dict[str, object] = {}
 
     def is_closed(self) -> bool:
         return self.closed
@@ -26,6 +27,12 @@ class FakePage:
     def goto(self, url: str, **kwargs: object) -> None:
         self.url = url
         self.goto_calls.append((url, kwargs))
+        callback = self.events.get("framenavigated")
+        if callable(callback):
+            callback(self)
+
+    def on(self, event: str, callback: object) -> None:
+        self.events[event] = callback
 
     def pause(self) -> None:
         self.pause_calls += 1
@@ -92,13 +99,18 @@ class FakeController:
 
 def config(tmp_path: Path, **overrides: object) -> PortalBrowserConfig:
     values: dict[str, object] = {
-        "base_url": "https://portal-exemplo.nfse.gov.br/",
-        "allowed_hosts": ("nfse.gov.br",),
+        "automation_enabled": True,
+        "base_url": "https://portal-exemplo.nfse.gov.br/EmissorNacional/Login",
+        "allowed_hosts": ("portal-exemplo.nfse.gov.br",),
         "user_data_dir": tmp_path / "profile",
         "download_temp_dir": tmp_path / "downloads",
+        "diagnostics_dir": tmp_path / "diagnostics",
         "headless": False,
         "action_delay_ms": 0,
         "page_timeout_seconds": 30,
+        "download_timeout_seconds": 120,
+        "max_download_retries": 2,
+        "max_period_days": 30,
         "require_manual_login": True,
         "keep_browser_open": True,
     }
@@ -136,11 +148,14 @@ def test_login_remains_manual_and_confirmation_requires_allowed_domain(tmp_path:
     session = SessionManager(browser, PortalStateDetector(browser_config.allowed_hosts))
 
     waiting = session.open_for_manual_login()
+    runtime.context.pages[0].url = (
+        "https://portal-exemplo.nfse.gov.br/EmissorNacional/Notas/Recebidas"
+    )
     confirmed = session.confirm_operator_login()
 
     assert waiting.status == PortalStatus.WAITING_LOGIN
-    assert confirmed.status == PortalStatus.AUTHENTICATED
-    assert confirmed.evidence == "operator_confirmation"
+    assert confirmed.status == PortalStatus.AUTHENTICATION_IN_PROGRESS
+    assert confirmed.evidence == "operator_confirmation_without_validated_selector"
     assert not hasattr(runtime.context.pages[0], "fill")
     browser.close()
 
@@ -162,6 +177,8 @@ def test_inspector_is_explicit_and_does_not_collect_page_data(tmp_path: Path) ->
 
 def test_unsafe_configuration_is_rejected(tmp_path: Path) -> None:
     with pytest.raises(PortalConfigurationError):
+        config(tmp_path, automation_enabled=False).validate()
+    with pytest.raises(PortalConfigurationError):
         config(tmp_path, headless=True).validate()
     with pytest.raises(PortalConfigurationError):
         config(tmp_path, require_manual_login=False).validate()
@@ -169,6 +186,27 @@ def test_unsafe_configuration_is_rejected(tmp_path: Path) -> None:
         config(tmp_path, base_url="https://example.org/").validate()
     with pytest.raises(PortalConfigurationError):
         config(tmp_path, base_url="https://portal-exemplo.nfse.gov.br/?secret=x").validate()
+
+
+def test_allowed_hosts_are_explicit_not_wildcard_subdomains(tmp_path: Path) -> None:
+    browser_config = config(tmp_path)
+
+    assert browser_config.is_host_allowed("portal-exemplo.nfse.gov.br") is True
+    assert browser_config.is_host_allowed("outro.nfse.gov.br") is False
+
+
+def test_browser_records_only_observed_hostname(tmp_path: Path) -> None:
+    browser_config = config(tmp_path)
+    runtime = FakeRuntime()
+    browser = BrowserManager(
+        browser_config,
+        playwright_factory=lambda: FakeController(runtime),
+    )
+
+    browser.open_portal()
+
+    assert browser.observed_hosts == ("portal-exemplo.nfse.gov.br",)
+    browser.close()
 
 
 def test_profile_rejects_personal_data_and_concurrent_use(tmp_path: Path) -> None:

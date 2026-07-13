@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import urlsplit
 
 from app.portal.exceptions import PortalBrowserError, PortalNavigationError
 from app.portal.models import PortalBrowserConfig
@@ -30,6 +31,7 @@ class BrowserManager:
         self._page: Any | None = None
         self._guard = DedicatedProfileGuard(config.user_data_dir)
         self._closed = True
+        self._observed_hosts: set[str] = set()
 
     @property
     def page(self) -> Any | None:
@@ -40,6 +42,11 @@ class BrowserManager:
     @property
     def is_open(self) -> bool:
         return self.page is not None and not self._closed
+
+    @property
+    def observed_hosts(self) -> tuple[str, ...]:
+        """Return hostnames only; paths, queries and fragments are never retained."""
+        return tuple(sorted(self._observed_hosts))
 
     def open(self) -> Any:
         if self.is_open:
@@ -74,6 +81,7 @@ class BrowserManager:
             self._context.set_default_navigation_timeout(timeout)
             self._context.on("close", self._mark_closed)
             self._page = self._context.pages[0] if self._context.pages else self._context.new_page()
+            self._page.on("framenavigated", self._record_navigation)
             self._closed = False
             logger.info("Navegador visível aberto com perfil local dedicado.")
             return self._page
@@ -96,6 +104,7 @@ class BrowserManager:
                 "Não foi possível acessar o portal. Nenhum dado de sessão foi registrado."
             ) from exc
         logger.info("Portal aberto para autenticação manual.")
+        self._record_navigation(page)
         return page
 
     def open_inspector(self) -> None:
@@ -132,3 +141,19 @@ class BrowserManager:
     def _mark_closed(self, *args: Any) -> None:
         self._closed = True
         logger.info("Navegador fechado.")
+
+    def _record_navigation(self, frame: Any) -> None:
+        """Record only the hostname of main-frame navigations."""
+        if getattr(frame, "parent_frame", None) is not None:
+            return
+        host = (urlsplit(str(getattr(frame, "url", ""))).hostname or "").lower().rstrip(".")
+        if not host:
+            return
+        self._observed_hosts.add(host)
+        if self.config.is_host_allowed(host):
+            logger.info("Navegação observada em domínio permitido: %s", host)
+        else:
+            logger.warning(
+                "Navegação pausada em domínio ainda não autorizado: %s",
+                host,
+            )

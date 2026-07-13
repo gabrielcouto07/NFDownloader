@@ -22,7 +22,7 @@ class SessionManager:
 
     def open_for_manual_login(self) -> PortalStateSnapshot:
         snapshot = self.detector.inspect(self.browser.open_portal())
-        if snapshot.status == PortalStatus.ERROR:
+        if snapshot.status == PortalStatus.PORTAL_ERROR:
             raise PortalSessionError("O navegador está fora do domínio permitido.")
         return snapshot
 
@@ -34,6 +34,6 @@ class SessionManager:
         snapshot = self.detector.inspect(self.browser.page, operator_confirmed=True)
         if snapshot.status == PortalStatus.CLOSED:
             raise PortalSessionError("Abra o portal para começar.")
-        if snapshot.status == PortalStatus.ERROR:
+        if snapshot.status == PortalStatus.PORTAL_ERROR:
             raise PortalSessionError("A página atual está fora do domínio permitido.")
         return snapshot

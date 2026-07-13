@@ -15,8 +15,10 @@ A seleção do certificado e todas as verificações pertencem ao fluxo normal d
 Copy-Item .env.example .env
 ```
 
-Confirme a URL operacional antes de preencher `PORTAL_BASE_URL`. Não é necessário ativar feature
-flag. O perfil padrão é `data/browser_profile/`, local e ignorado pelo Git.
+A URL operacional confirmada é
+`https://www.nfse.gov.br/EmissorNacional/Login`. A automação desktop está habilitada no exemplo,
+o navegador permanece visível e o perfil padrão é `data/browser_profile/`, local e ignorado pelo
+Git.
 
 ## Execução normal
 
@@ -31,8 +33,9 @@ Fluxo:
 3. recebe uma confirmação explícita do operador;
 4. encerra sem consulta ou download.
 
-Até a validação acompanhada, o estado autenticado significa confirmação humana em domínio
-permitido. Nenhum seletor definitivo foi inventado.
+Até a validação acompanhada, a confirmação humana mantém o estado `Autenticação em andamento`.
+O aplicativo só usará `Autenticado` depois de combinar URL compatível, ausência de login/CAPTCHA
+e elementos exclusivos confirmados da área interna. Nenhum seletor definitivo foi inventado.
 
 ## Modo Inspector
 

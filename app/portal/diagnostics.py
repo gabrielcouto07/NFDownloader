@@ -20,10 +20,12 @@ def write_inspection_checklist(directory: Path) -> Path:
         "targets": [
             {
                 "name": target.name,
+                "page": target.page,
                 "purpose": target.purpose,
                 "primary_strategy": None,
                 "safe_fallback": None,
                 "last_validated_on": None,
+                "required": target.required,
             }
             for target in INSPECTION_TARGETS
         ],

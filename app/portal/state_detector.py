@@ -22,13 +22,22 @@ class PortalStateDetector:
         if page is None or page.is_closed():
             return PortalStateSnapshot(PortalStatus.CLOSED, None, "browser_closed")
 
-        host = (urlsplit(str(page.url)).hostname or "").lower().rstrip(".")
-        if not any(host == item or host.endswith(f".{item}") for item in self.allowed_hosts):
-            return PortalStateSnapshot(PortalStatus.ERROR, host or None, "host_validation")
+        parsed = urlsplit(str(page.url))
+        host = (parsed.hostname or "").lower().rstrip(".")
+        if not host:
+            return PortalStateSnapshot(PortalStatus.OPEN, None, "browser_open")
+        if host not in self.allowed_hosts:
+            return PortalStateSnapshot(PortalStatus.PORTAL_ERROR, host, "unrecognized_host")
+        if "/login" in parsed.path.lower():
+            return PortalStateSnapshot(PortalStatus.WAITING_LOGIN, host, "login_route")
         if operator_confirmed:
             return PortalStateSnapshot(
-                PortalStatus.AUTHENTICATED,
+                PortalStatus.AUTHENTICATION_IN_PROGRESS,
                 host,
-                "operator_confirmation",
+                "operator_confirmation_without_validated_selector",
             )
-        return PortalStateSnapshot(PortalStatus.WAITING_LOGIN, host, "manual_login_required")
+        return PortalStateSnapshot(
+            PortalStatus.AUTHENTICATION_IN_PROGRESS,
+            host,
+            "authenticated_evidence_not_configured",
+        )

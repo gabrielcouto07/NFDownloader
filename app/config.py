@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+OFFICIAL_PORTAL_LOGIN_URL = "https://www.nfse.gov.br/EmissorNacional/Login"
 
 
 class Settings(BaseSettings):
@@ -18,14 +18,19 @@ class Settings(BaseSettings):
     timezone: str = "America/Sao_Paulo"
     log_level: str = "INFO"
 
-    portal_base_url: str = ""
-    portal_allowed_hosts: str = "nfse.gov.br"
+    portal_automation_enabled: bool = True
+    portal_base_url: str = OFFICIAL_PORTAL_LOGIN_URL
+    portal_allowed_hosts: str = "www.nfse.gov.br,nfse.gov.br,certificado.nfse.gov.br"
     portal_browser: str = "chromium"
     portal_headless: bool = False
     portal_user_data_dir: str = "./data/browser_profile"
     portal_download_temp_dir: str = "./data/downloads_temp"
+    portal_diagnostics_dir: str = "./data/portal_diagnostics"
     portal_action_delay_ms: int = 300
     portal_page_timeout_seconds: int = 60
+    portal_download_timeout_seconds: int = 120
+    portal_max_download_retries: int = 2
+    portal_max_period_days: int = 30
     portal_require_manual_login: bool = True
     portal_keep_browser_open: bool = True
 
@@ -51,6 +56,9 @@ class Settings(BaseSettings):
     def get_portal_download_temp_dir(self) -> Path:
         return self.resolve_path(self.portal_download_temp_dir)
 
+    def get_portal_diagnostics_dir(self) -> Path:
+        return self.resolve_path(self.portal_diagnostics_dir)
+
     def get_desktop_database_path(self) -> Path:
         return self.resolve_path(self.desktop_database_path)
 
@@ -61,6 +69,7 @@ class Settings(BaseSettings):
         """Create only local technical directories, never a destination folder."""
         self.get_portal_user_data_dir().parent.mkdir(parents=True, exist_ok=True)
         self.get_portal_download_temp_dir().mkdir(parents=True, exist_ok=True)
+        self.get_portal_diagnostics_dir().mkdir(parents=True, exist_ok=True)
         self.get_desktop_database_path().parent.mkdir(parents=True, exist_ok=True)
 
 
