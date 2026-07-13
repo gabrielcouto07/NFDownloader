@@ -381,3 +381,105 @@ def test_table_locator_is_recreated_after_each_read(tmp_path: Path) -> None:
     page._read_rows(1)
 
     assert browser_page.table_locator_calls >= 2
+
+
+def test_fast_snapshot_uses_only_structural_counts_and_hashes(tmp_path: Path) -> None:
+    class EvaluatedTable:
+        def evaluate(self, script):
+            assert "SHA-256" in script
+            return {
+                "tbody_count": 2,
+                "rows": [
+                    {"visible": True, "signature": "hash-a"},
+                    {"visible": False, "signature": "hash-b"},
+                ],
+            }
+
+    page = ReceivedNotesPage(object(), config(tmp_path))
+
+    assert page._fast_table_snapshot(EvaluatedTable()) == (
+        2,
+        1,
+        ["hash-a", "hash-b"],
+    )
+
+
+def test_complete_table_is_extracted_in_one_browser_evaluation(tmp_path: Path) -> None:
+    class BatchTable(FakeTable):
+        def __init__(self):
+            super().__init__([])
+            self.evaluate_calls = 0
+
+        def evaluate(self, script):
+            self.evaluate_calls += 1
+            assert "xml_available" in script
+            return {
+                "headers": self.HEADERS,
+                "rows": [
+                    {
+                        "visible": True,
+                        "cells": realistic_cells(minute),
+                        "attributes": {},
+                        "actions": [
+                            {
+                                "tag": "a",
+                                "attributes": {
+                                    "href": "javascript:void(0)",
+                                    "onclick": "abrirModal()",
+                                },
+                            }
+                        ],
+                        "xml_available": True,
+                        "pdf_available": False,
+                    }
+                    for minute in range(6)
+                ],
+            }
+
+    browser_page = FakeTablePage([])
+    browser_page.table = BatchTable()
+    page = ReceivedNotesPage(browser_page, config(tmp_path))
+
+    notes = page._read_rows(1)
+
+    assert len(notes) == 6
+    assert browser_page.table.evaluate_calls == 1
+    assert len({page._note_identity(note) for note in notes}) == 6
+
+
+def test_state_returned_after_filter_is_not_stabilized_twice(tmp_path: Path) -> None:
+    class InitialStatePage(ReceivedNotesPage):
+        def __init__(self, page_config):
+            super().__init__(object(), page_config)
+
+        def wait_for_results_stable(self):
+            raise AssertionError("a tabela não deveria ser estabilizada novamente")
+
+        def _read_rows(self, page_number):
+            return [PortalNote(portal_id="one", row_signature="one", source_page=page_number)]
+
+        def _next_control(self):
+            return None
+
+    page = InitialStatePage(config(tmp_path))
+
+    notes = page.collect_all(initial_state=stable_state(1, "one"))
+
+    assert len(notes) == 1
+
+
+def test_known_headers_disable_incorrect_positional_date_fallback(tmp_path: Path) -> None:
+    page = ReceivedNotesPage(object(), config(tmp_path))
+    row = RealisticFakeRow(["12345", "Empresa", "07/2026", "R$ 81,55", "Ativa"])
+
+    note = page._row_to_note(
+        row,
+        row.cells,
+        page_number=1,
+        row_index=0,
+        column_map={"number": 0, "competence": 2, "value": 3, "situation": 4},
+    )
+
+    assert note.note_number == "12345"
+    assert note.generated_at is None
+    assert note.issue_date is None

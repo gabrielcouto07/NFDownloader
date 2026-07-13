@@ -53,8 +53,9 @@ class PortalQueryService:
         notes_page = self._page_for_direction(filters.direction)
         notes_page.navigate(on_status=on_status)
         self._check_session(allow_notes_page=True)
-        notes_page.apply_filters(filters, on_status=on_status)
+        initial_state = notes_page.apply_filters(filters, on_status=on_status)
         notes = notes_page.collect_all(
+            initial_state=initial_state,
             on_status=on_status,
             on_progress=on_progress,
         )

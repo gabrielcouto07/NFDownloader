@@ -31,13 +31,13 @@ Disponível:
 
 Ainda não disponível:
 
-- validação de paginação completa em todos os layouts do portal;
 - download de XML ou PDF;
 - empacotamento PyInstaller.
 
 Os filtros e o botão `Consultar notas` são liberados quando o Dashboard autenticado é detectado.
-A consulta navega para a tela selecionada, preenche as datas, aciona `Filtrar` e exibe a tabela
-retornada pelo portal. O download ainda não é iniciado nesta etapa.
+A consulta navega para a tela selecionada, preenche as datas, aciona `Filtrar`, aguarda a tabela
+estabilizar, percorre a paginação tradicional e exibe todas as notas retornadas pelo portal. O
+download ainda não é iniciado nesta etapa.
 
 ## Instalação no Windows
 

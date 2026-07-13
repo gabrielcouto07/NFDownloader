@@ -133,3 +133,28 @@ fallback. A assinatura de paginação deve ser independente da identidade defini
 - Paginação possui assinatura real, limite, detecção de loop e controle seguinte estrutural.
 - Teste real de 13/07/2026: 6 visíveis, 6 interpretadas, 0 descartadas, 6 únicas.
 - Suíte após a fase: 82 testes aprovados; `pip check` aprovado.
+
+## Resultado da fase 2
+
+- A estabilização passou a calcular contagens e SHA-256 das linhas em uma única avaliação do DOM;
+  nenhum texto fiscal retorna ao log/diagnóstico.
+- Paginação real tradicional confirmada em `.pagination`.
+- Não há evidência de virtualização: todas as linhas de cada página estavam montadas e visíveis.
+- Período real de 01/07/2026 a 13/07/2026: 5 páginas, respectivamente 15, 15, 15, 15 e
+  2 linhas.
+- Resultado acumulado: 62 linhas interpretadas, 62 assinaturas únicas, 62 notas finais, sem loop
+  ou duplicação.
+- O portal não expôs contador textual compatível; a igualdade foi conferida pela soma das linhas
+  reais de todas as páginas.
+- A leitura inicial ainda fazia muitas viagens Playwright por linha e levava cerca de 88 segundos,
+  parecendo congelada logo após o filtro. A extração completa também foi convertida para uma única
+  avaliação DOM por página.
+- Reteste de desempenho: 63 notas (uma nova nota entrou entre as execuções), 5 páginas, progresso
+  aproximadamente a cada 5 segundos e conclusão em 25,25 segundos.
+- Emitidas também foi exercitado automaticamente: 56 notas, 4 páginas e 20,39 segundos antes da
+  última otimização.
+- A espera de estabilização retornada pelo filtro agora é reutilizada pela primeira página, e a
+  espera retornada pela paginação é reutilizada pela página seguinte; não há mais espera duplicada.
+- Quando há cabeçalhos, o parser não usa mais posições presumidas de Recebidas em Emitidas. Isso
+  elimina falsos warnings de data e evita preencher uma coluna com dados de outra.
+- Gate atualizado: 86 testes aprovados e `pip check` aprovado.

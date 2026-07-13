@@ -90,14 +90,167 @@ _GENERIC_ACTION_VALUES = {
     "void(0)",
 }
 _COLUMN_ALIASES = {
-    "generated": ("geração", "geracao", "data de geração", "data de geracao"),
-    "issued": ("emissão", "emissao", "data de emissão", "data de emissao"),
+    "generated": (
+        "geração",
+        "geracao",
+        "gerada em",
+        "data de geração",
+        "data de geracao",
+    ),
+    "issued": (
+        "emissão",
+        "emissao",
+        "emitida em",
+        "data de emissão",
+        "data de emissao",
+    ),
     "issuer": ("emitida por", "emitente", "prestador"),
     "number": ("número", "numero", "nfs-e", "nfse"),
     "competence": ("competência", "competencia"),
     "value": ("preço serviço", "preco servico", "valor", "valor do serviço"),
     "situation": ("situação", "situacao", "status"),
 }
+_TABLE_SNAPSHOT_SCRIPT = r"""
+async (table) => {
+  const digest = async (value) => {
+    const bytes = new TextEncoder().encode(value);
+    const hash = await crypto.subtle.digest('SHA-256', bytes);
+    return Array.from(new Uint8Array(hash))
+      .map((item) => item.toString(16).padStart(2, '0')).join('').slice(0, 24);
+  };
+  const rows = Array.from(table.querySelectorAll('tbody tr'));
+  const snapshots = await Promise.all(rows.map(async (row) => {
+    const cells = Array.from(row.querySelectorAll('th,td'))
+      .map((cell) => (cell.innerText || cell.textContent || '').replace(/\s+/g, ' ').trim());
+    const actions = Array.from(row.querySelectorAll(
+      'a,button,[data-id],[data-chave],[data-key],[data-nfse]'
+    )).flatMap((action) => [
+      'data-id', 'data-chave', 'data-key', 'data-nfse', 'data-nota',
+      'data-numero', 'data-number', 'id', 'href', 'onclick', 'formaction'
+    ].map((name) => {
+      const value = action.getAttribute(name);
+      return value ? `${name}=${value}` : null;
+    }).filter(Boolean));
+    return {
+      visible: Boolean(row.getClientRects().length && getComputedStyle(row).visibility !== 'hidden'),
+      signature: await digest(JSON.stringify({cells, actions}))
+    };
+  }));
+  return {
+    tbody_count: table.querySelectorAll('tbody').length,
+    rows: snapshots
+  };
+}
+"""
+_TABLE_ROWS_SCRIPT = r"""
+(table) => {
+  const attributeNames = [
+    'data-id', 'data-chave', 'data-key', 'data-nfse', 'data-nota',
+    'data-numero', 'data-number', 'id', 'href', 'onclick', 'formaction'
+  ];
+  const readAttributes = (element) => Object.fromEntries(
+    attributeNames.map((name) => [name, element.getAttribute(name)])
+      .filter((entry) => Boolean(entry[1]))
+  );
+  return {
+    headers: Array.from(table.querySelectorAll('thead th'))
+      .map((cell) => (cell.innerText || cell.textContent || '').replace(/\s+/g, ' ').trim()),
+    rows: Array.from(table.querySelectorAll('tbody tr')).map((row) => {
+      const actions = Array.from(row.querySelectorAll(
+        'a,button,[data-id],[data-chave],[data-key],[data-nfse]'
+      ));
+      const actionTexts = actions.map(
+        (action) => (action.innerText || action.textContent || '').replace(/\s+/g, ' ').trim()
+      );
+      return {
+        visible: Boolean(row.getClientRects().length && getComputedStyle(row).visibility !== 'hidden'),
+        cells: Array.from(row.querySelectorAll('th,td'))
+          .map((cell) => (cell.innerText || cell.textContent || '').replace(/\s+/g, ' ').trim()),
+        attributes: readAttributes(row),
+        actions: actions.map((action) => ({
+          tag: action.tagName.toLowerCase(),
+          attributes: readAttributes(action)
+        })),
+        xml_available: actionTexts.includes('Download XML'),
+        pdf_available: actionTexts.includes('Download PDF')
+      };
+    })
+  };
+}
+"""
+
+
+class _MemoryElement:
+    """Locator-like adapter over one row element already read from the DOM."""
+
+    def __init__(self, attributes: dict[str, Any] | None = None) -> None:
+        self.attributes = attributes or {}
+
+    def get_attribute(self, name: str) -> Any:
+        return self.attributes.get(name)
+
+
+class _MemoryLocator:
+    def __init__(self, elements: list[Any] | None = None, *, texts: list[str] | None = None) -> None:
+        self.elements = elements or []
+        self.texts = texts
+
+    @property
+    def first(self) -> Any:
+        return self.nth(0)
+
+    def count(self) -> int:
+        return len(self.texts) if self.texts is not None else len(self.elements)
+
+    def nth(self, index: int) -> Any:
+        return self.elements[index]
+
+    def all_inner_texts(self) -> list[str]:
+        return list(self.texts or [])
+
+
+class _MemoryRow:
+    def __init__(self, raw: dict[str, Any]) -> None:
+        self.raw = raw
+        self._actions = [
+            (
+                str(action.get("tag", "")),
+                _MemoryElement(
+                    action.get("attributes")
+                    if isinstance(action.get("attributes"), dict)
+                    else {}
+                ),
+            )
+            for action in raw.get("actions", [])
+            if isinstance(action, dict)
+        ]
+
+    def locator(self, selector: str) -> _MemoryLocator:
+        if selector == "th,td":
+            return _MemoryLocator(texts=[str(value) for value in self.raw.get("cells", [])])
+        if selector == "a":
+            return _MemoryLocator([element for tag, element in self._actions if tag == "a"])
+        if selector == "a,button,[data-id],[data-chave],[data-key],[data-nfse]":
+            return _MemoryLocator([element for _tag, element in self._actions])
+        return _MemoryLocator()
+
+    def get_attribute(self, name: str) -> Any:
+        attributes = self.raw.get("attributes")
+        return attributes.get(name) if isinstance(attributes, dict) else None
+
+    def get_by_text(self, text: str, *, exact: bool = True) -> _MemoryLocator:
+        del exact
+        available = (
+            bool(self.raw.get("xml_available"))
+            if text == "Download XML"
+            else bool(self.raw.get("pdf_available"))
+            if text == "Download PDF"
+            else False
+        )
+        return _MemoryLocator([_MemoryElement()] if available else [])
+
+    def is_visible(self) -> bool:
+        return bool(self.raw.get("visible", True))
 
 
 class BaseNotesPage:
@@ -147,7 +300,7 @@ class BaseNotesPage:
         self,
         filters: QueryFilters,
         on_status: Callable[[str], None] | None = None,
-    ) -> None:
+    ) -> ResultTableState:
         filters.validate()
         self._check_cancelled()
         if on_status:
@@ -175,7 +328,9 @@ class BaseNotesPage:
         if button.count() == 0:
             raise QueryLayoutChanged("O botão Filtrar não foi encontrado.")
         button.first.click()
-        self._wait_results()
+        if on_status:
+            on_status("Aguardando resultados do portal...")
+        return self._wait_results()
 
     def wait_for_results_stable(self) -> ResultTableState:
         """Wait until loading finishes and the table has consecutive equal snapshots."""
@@ -247,6 +402,7 @@ class BaseNotesPage:
     def collect_all(
         self,
         *,
+        initial_state: ResultTableState | None = None,
         on_status: Callable[[str], None] | None = None,
         on_progress: Callable[[int, int], None] | None = None,
     ) -> tuple[PortalNote, ...]:
@@ -254,9 +410,11 @@ class BaseNotesPage:
         identities: set[str] = set()
         page_signatures: set[tuple[str, ...]] = set()
         page_number = 1
+        pending_state = initial_state
         while page_number <= self.config.max_pages:
             self._check_cancelled()
-            state = self.wait_for_results_stable()
+            state = pending_state or self.wait_for_results_stable()
+            pending_state = None
             self._raise_for_result_state(state)
             if on_status:
                 on_status(f"Lendo página {page_number}...")
@@ -289,7 +447,7 @@ class BaseNotesPage:
                 break
             before = state.signature or signature
             next_link.click()
-            self._wait_page_change(before)
+            pending_state = self._wait_page_change(before)
             page_number += 1
         else:
             raise QueryTimeout("O limite seguro de páginas foi atingido.")
@@ -379,9 +537,10 @@ class BaseNotesPage:
             logger.debug("Tabela candidata não pôde ser pontuada: %s", type(exc).__name__)
             return 0
 
-    def _wait_results(self) -> None:
+    def _wait_results(self) -> ResultTableState:
         state = self.wait_for_results_stable()
         self._raise_for_result_state(state)
+        return state
 
     @staticmethod
     def _raise_for_result_state(state: ResultTableState) -> None:
@@ -412,19 +571,24 @@ class BaseNotesPage:
                 table_count=table_count,
                 visual_count=self._visual_result_count(),
             )
-        tbody_count = table.locator("tbody").count()
-        rows = table.locator("tbody tr")
-        visible_count = 0
-        signatures: list[str] = []
-        for index in range(rows.count()):
-            row = rows.nth(index)
-            try:
-                if row.is_visible():
+        snapshot = self._fast_table_snapshot(table)
+        if snapshot is None:
+            tbody_count = table.locator("tbody").count()
+            rows = table.locator("tbody tr")
+            visible_count = 0
+            signatures: list[str] = []
+            for index in range(rows.count()):
+                row = rows.nth(index)
+                try:
+                    if row.is_visible():
+                        visible_count += 1
+                except Exception:
                     visible_count += 1
-            except Exception:
-                visible_count += 1
-            signatures.append(self._row_signature(row))
-        result_count = rows.count()
+                signatures.append(self._row_signature(row))
+            result_count = rows.count()
+        else:
+            tbody_count, visible_count, signatures = snapshot
+            result_count = len(signatures)
         return ResultTableState(
             result_count=result_count,
             no_results=self._empty_results_visible(),
@@ -440,18 +604,43 @@ class BaseNotesPage:
             signature=tuple(signatures),
         )
 
+    @staticmethod
+    def _fast_table_snapshot(table: Any) -> tuple[int, int, list[str]] | None:
+        """Read only structural counts and SHA-256 row signatures in one browser call."""
+        try:
+            raw = table.evaluate(_TABLE_SNAPSHOT_SCRIPT)
+        except Exception:
+            return None
+        if not isinstance(raw, dict) or not isinstance(raw.get("rows"), list):
+            return None
+        signatures: list[str] = []
+        visible_count = 0
+        for row in raw["rows"]:
+            if not isinstance(row, dict) or not isinstance(row.get("signature"), str):
+                return None
+            signatures.append(row["signature"])
+            if row.get("visible"):
+                visible_count += 1
+        return int(raw.get("tbody_count", 0)), visible_count, signatures
+
     def _read_rows(self, page_number: int) -> list[PortalNote]:
         # Recreate the table and row locators after every redraw/page change.
         table = self._table()
         if table.count() == 0:
             raise QueryLayoutChanged("A tabela de resultados não foi encontrada.")
-        rows = table.locator("tbody tr")
-        column_map = self._column_map(table)
+        batch = self._fast_extract_rows(table)
+        if batch is None:
+            rows = table.locator("tbody tr")
+            row_items = [rows.nth(index) for index in range(rows.count())]
+            column_map = self._column_map(table)
+        else:
+            headers, raw_rows = batch
+            row_items = [_MemoryRow(raw) for raw in raw_rows]
+            column_map = self._column_map_from_headers(headers)
         result: list[PortalNote] = []
         discarded = 0
-        for index in range(rows.count()):
+        for index, row in enumerate(row_items):
             self._check_cancelled()
-            row = rows.nth(index)
             try:
                 cells = [
                     normalize_text(value) or ""
@@ -478,7 +667,7 @@ class BaseNotesPage:
                     column_map=column_map,
                 )
                 result.append(note)
-                logger.info(
+                logger.debug(
                     "Linha %s interpretada: assinatura=%s.",
                     index + 1,
                     note.row_signature or "indisponível",
@@ -492,10 +681,29 @@ class BaseNotesPage:
                 )
         result = self._drop_repeated_weak_portal_ids(result)
         logger.info("Tabela encontrada: %s", 1)
-        logger.info("Linhas candidatas: %s", rows.count())
+        logger.info("Linhas candidatas: %s", len(row_items))
         logger.info("Linhas interpretadas: %s", len(result))
         logger.info("Linhas descartadas: %s", discarded)
         return result
+
+    @staticmethod
+    def _fast_extract_rows(
+        table: Any,
+    ) -> tuple[list[str], list[dict[str, Any]]] | None:
+        """Read a complete page in one Playwright call; values are never logged."""
+        try:
+            raw = table.evaluate(_TABLE_ROWS_SCRIPT)
+        except Exception:
+            return None
+        if not isinstance(raw, dict):
+            return None
+        headers = raw.get("headers")
+        rows = raw.get("rows")
+        if not isinstance(headers, list) or not isinstance(rows, list):
+            return None
+        if not all(isinstance(row, dict) for row in rows):
+            return None
+        return [str(value) for value in headers], rows
 
     def _row_to_note(
         self,
@@ -507,13 +715,20 @@ class BaseNotesPage:
         column_map: dict[str, int] | None = None,
     ) -> PortalNote:
         indexes = column_map or {}
-        generated_text = self._cell(cells, indexes.get("generated", 0))
+        # Positional fallbacks are reserved for old fixtures/DOMs without headers.
+        # Once headers exist, never reinterpret an unrelated column by position.
+        legacy_layout = not indexes
+        generated_text = self._cell(cells, indexes.get("generated", 0 if legacy_layout else None))
         issued_text = self._cell(cells, indexes.get("issued"))
-        issuer_text = self._cell(cells, indexes.get("issuer", 1))
+        issuer_text = self._cell(cells, indexes.get("issuer", 1 if legacy_layout else None))
         number_text = self._cell(cells, indexes.get("number"))
-        competence_text = self._cell(cells, indexes.get("competence", 2))
-        value_text = self._cell(cells, indexes.get("value", 3))
-        situation_text = self._cell(cells, indexes.get("situation", 4))
+        competence_text = self._cell(
+            cells, indexes.get("competence", 2 if legacy_layout else None)
+        )
+        value_text = self._cell(cells, indexes.get("value", 3 if legacy_layout else None))
+        situation_text = self._cell(
+            cells, indexes.get("situation", 4 if legacy_layout else None)
+        )
 
         generated = self._parse_field(
             "data de geração", parse_portal_datetime, generated_text
@@ -681,18 +896,26 @@ class BaseNotesPage:
 
     def _column_map(self, table: Any) -> dict[str, int]:
         try:
-            headers = [
-                (normalize_text(value) or "").casefold()
-                for value in table.locator("thead th").all_inner_texts()
-            ]
+            headers = table.locator("thead th").all_inner_texts()
         except Exception:
             return {}
+        return self._column_map_from_headers(headers)
+
+    @staticmethod
+    def _column_map_from_headers(headers: list[Any]) -> dict[str, int]:
+        normalized_headers = [
+            (normalize_text(str(value)) or "").casefold() for value in headers
+        ]
         result: dict[str, int] = {}
         for field, aliases in _COLUMN_ALIASES.items():
-            for index, header in enumerate(headers):
+            for index, header in enumerate(normalized_headers):
                 if any(alias in header for alias in aliases):
                     result[field] = index
                     break
+        logger.info(
+            "Colunas estruturais reconhecidas: %s.",
+            ", ".join(sorted(result)) or "nenhuma",
+        )
         return result
 
     @staticmethod
@@ -828,7 +1051,7 @@ class BaseNotesPage:
                     return True
         return False
 
-    def _wait_page_change(self, before: tuple[str, ...]) -> None:
+    def _wait_page_change(self, before: tuple[str, ...]) -> ResultTableState:
         self._check_cancelled()
         deadline = time.monotonic() + self.config.page_timeout_seconds
         while time.monotonic() < deadline:
@@ -839,7 +1062,7 @@ class BaseNotesPage:
                 stable = self.wait_for_results_stable()
                 self._raise_for_result_state(stable)
                 if stable.signature != before:
-                    return
+                    return stable
             self._wait_short()
         raise QueryTimeout("A próxima página não terminou de carregar.")
 
