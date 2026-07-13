@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 from app.domain.enums import NoteDirection, PortalStatus
 from app.domain.note import PortalNote
@@ -77,6 +78,14 @@ class PortalQueryService:
 
     def _check_session(self, *, allow_notes_page: bool = False) -> None:
         snapshot = self.detector.inspect(self.page)
+        # The operator may already have opened NFS-e Recebidas. During the
+        # short server-rendering window the detector intentionally reports a
+        # layout change because the table is not attached yet. Wait for the
+        # confirmed structural controls before deciding that authentication
+        # is invalid; the URL is used only to select this bounded wait.
+        if snapshot.status == PortalStatus.LAYOUT_CHANGED and self._is_notes_route():
+            self._wait_for_notes_structure()
+            snapshot = self.detector.inspect(self.page)
         if snapshot.status == PortalStatus.CAPTCHA_REQUIRED:
             raise QueryCaptchaRequired(
                 "Resolva a verificação no navegador e tente novamente."
@@ -96,3 +105,21 @@ class PortalQueryService:
             PortalStatus.ISSUED_NOTES_PAGE,
         }:
             raise QueryLayoutChanged("A sessão autenticada não foi confirmada.")
+
+    def _is_notes_route(self) -> bool:
+        path = urlsplit(str(self.page.url)).path.rstrip("/").casefold()
+        return path in {
+            "/emissornacional/notas/recebidas",
+            "/emissornacional/notas/emitidas",
+        }
+
+    def _wait_for_notes_structure(self) -> None:
+        try:
+            timeout = self.config.page_timeout_seconds * 1000
+            self.page.wait_for_selector("#datainicio", timeout=timeout)
+            self.page.wait_for_selector("#datafim", timeout=timeout)
+            self.page.wait_for_selector("table", timeout=timeout)
+        except Exception as exc:
+            raise QueryLayoutChanged(
+                "A estrutura da página de notas não foi confirmada."
+            ) from exc
