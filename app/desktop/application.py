@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from PySide6.QtCore import QLockFile
@@ -39,6 +40,10 @@ def build_main_window(settings: Settings) -> MainWindow:
 
 def run_application(argv: list[str] | None = None, *, settings: Settings | None = None) -> int:
     active_settings = settings or Settings()
+    logging.basicConfig(
+        level=getattr(logging, active_settings.log_level.upper(), logging.INFO),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
     application = QApplication.instance() or QApplication(argv or [])
     application.setApplicationName(active_settings.app_name)
     lock = ApplicationLock(active_settings.get_application_lock_path())

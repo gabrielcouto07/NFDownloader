@@ -1,10 +1,17 @@
-"""Manual login coordination without credentials or DOM guesses."""
+"""Manual login coordination and bounded authentication polling."""
 
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
+
 from app.domain.enums import PortalStatus
 from app.portal.browser_manager import BrowserManager
-from app.portal.exceptions import PortalSessionError
+from app.portal.exceptions import (
+    PortalAuthenticationCancelled,
+    PortalAuthenticationTimeout,
+    PortalSessionError,
+)
 from app.portal.models import PortalStateSnapshot
 from app.portal.state_detector import PortalStateDetector
 
@@ -29,11 +36,41 @@ class SessionManager:
     def current_state(self) -> PortalStateSnapshot:
         return self.detector.inspect(self.browser.page)
 
-    def confirm_operator_login(self) -> PortalStateSnapshot:
-        """Record explicit human confirmation until real evidence is validated."""
-        snapshot = self.detector.inspect(self.browser.page, operator_confirmed=True)
-        if snapshot.status == PortalStatus.CLOSED:
-            raise PortalSessionError("Abra o portal para começar.")
-        if snapshot.status == PortalStatus.PORTAL_ERROR:
-            raise PortalSessionError("A página atual está fora do domínio permitido.")
-        return snapshot
+    def wait_for_authentication(
+        self,
+        *,
+        timeout_seconds: float,
+        poll_interval_seconds: float,
+        cancel_check: Callable[[], bool] | None = None,
+        on_state_change: Callable[[PortalStateSnapshot], None] | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+        monotonic: Callable[[], float] = time.monotonic,
+    ) -> PortalStateSnapshot:
+        """Poll without credentials and stop on success, cancellation or timeout.
+
+        This synchronous helper is used only by the command-line POC. The desktop
+        uses a QTimer in its Playwright worker thread so the Qt UI remains responsive.
+        """
+        started_at = monotonic()
+        previous: PortalStateSnapshot | None = None
+        while True:
+            if cancel_check is not None and cancel_check():
+                raise PortalAuthenticationCancelled("Autenticação cancelada pelo operador.")
+
+            snapshot = self.current_state()
+            if previous is None or snapshot != previous:
+                if on_state_change is not None:
+                    on_state_change(snapshot)
+                previous = snapshot
+
+            if snapshot.status == PortalStatus.AUTHENTICATED_DASHBOARD:
+                return snapshot
+            if snapshot.status == PortalStatus.SESSION_EXPIRED:
+                raise PortalSessionError("A sessão expirou. Faça o login manual novamente.")
+            if snapshot.status == PortalStatus.CLOSED:
+                raise PortalSessionError("O navegador foi fechado durante a autenticação.")
+            if monotonic() - started_at >= timeout_seconds:
+                raise PortalAuthenticationTimeout(
+                    "Tempo limite atingido enquanto aguardava o login manual."
+                )
+            sleep(poll_interval_seconds)

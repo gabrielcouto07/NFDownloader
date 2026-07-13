@@ -16,6 +16,8 @@ class PortalStateSnapshot:
     status: PortalStatus
     host: str | None
     evidence: str
+    safe_path: str | None = None
+    markers: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -30,6 +32,8 @@ class PortalBrowserConfig:
     headless: bool = False
     action_delay_ms: int = 300
     page_timeout_seconds: int = 60
+    auth_timeout_seconds: int = 300
+    auth_poll_interval_ms: int = 750
     download_timeout_seconds: int = 120
     max_download_retries: int = 2
     max_period_days: int = 30
@@ -53,6 +57,8 @@ class PortalBrowserConfig:
             headless=bool(source.portal_headless),
             action_delay_ms=int(source.portal_action_delay_ms),
             page_timeout_seconds=int(source.portal_page_timeout_seconds),
+            auth_timeout_seconds=int(source.portal_auth_timeout_seconds),
+            auth_poll_interval_ms=int(source.portal_auth_poll_interval_ms),
             download_timeout_seconds=int(source.portal_download_timeout_seconds),
             max_download_retries=int(source.portal_max_download_retries),
             max_period_days=int(source.portal_max_period_days),
@@ -85,6 +91,8 @@ class PortalBrowserConfig:
         if (
             self.action_delay_ms < 0
             or self.page_timeout_seconds <= 0
+            or self.auth_timeout_seconds <= 0
+            or not 500 <= self.auth_poll_interval_ms <= 1_000
             or self.download_timeout_seconds <= 0
             or self.max_download_retries < 0
             or self.max_period_days <= 0

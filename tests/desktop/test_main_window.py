@@ -14,6 +14,14 @@ class FakePortalController(QObject):
     status_changed = Signal(str)
     message_changed = Signal(str)
     failed = Signal(str)
+    browser_opened = Signal()
+    waiting_for_login = Signal()
+    authentication_detected = Signal()
+    authentication_failed = Signal(str)
+    user_action_required = Signal(str)
+    session_expired = Signal(str)
+    portal_error = Signal(str)
+    operation_finished = Signal(str)
 
     def __init__(self) -> None:
         super().__init__()
@@ -28,9 +36,6 @@ class FakePortalController(QObject):
         self.close_calls += 1
 
     def check_session(self) -> None:
-        pass
-
-    def confirm_login(self) -> None:
         pass
 
     def clear_session(self) -> None:
@@ -54,12 +59,46 @@ def test_window_has_portal_filters_destination_and_no_server_dependency(qapp, tm
     assert window.connection_panel.status_value.text() == "Fechado"
     assert window.filter_panel.received_radio.isChecked() is True
     assert window.destination_panel.path_field.isReadOnly() is True
+    assert window.filter_panel.isEnabled() is False
     assert window.query_button.isEnabled() is False
 
     QTest.mouseClick(window.connection_panel.open_button, Qt.MouseButton.LeftButton)
+    controller.browser_opened.emit()
+    qapp.processEvents()
     QTest.mouseClick(window.connection_panel.close_button, Qt.MouseButton.LeftButton)
     assert controller.open_calls == 1
     assert controller.close_calls == 1
+    window.close()
+
+
+def test_dashboard_authentication_signal_enables_filters_and_keeps_window_responsive(
+    qapp, tmp_path
+) -> None:
+    window, controller = make_window(tmp_path)
+
+    controller.browser_opened.emit()
+    controller.authentication_detected.emit()
+    qapp.processEvents()
+
+    assert window.connection_panel.status_value.text() == "Autenticado"
+    assert window.connection_panel.open_button.isEnabled() is False
+    assert window.connection_panel.close_button.isEnabled() is True
+    assert window.filter_panel.isEnabled() is True
+    assert window.filter_panel.date_from.isEnabled() is True
+    assert window.filter_panel.received_radio.isEnabled() is True
+    assert window.query_button.isEnabled() is True
+    assert "Filtros liberados" in window.statusBar().currentMessage()
+    window.close()
+
+
+def test_session_expiration_disables_filters_again(qapp, tmp_path) -> None:
+    window, controller = make_window(tmp_path)
+    controller.authentication_detected.emit()
+    controller.session_expired.emit("A sessão expirou.")
+    qapp.processEvents()
+
+    assert window.filter_panel.isEnabled() is False
+    assert window.query_button.isEnabled() is False
     window.close()
 
 

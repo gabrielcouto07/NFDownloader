@@ -27,6 +27,13 @@ from app.portal.diagnostics import (  # noqa: E402
 from app.portal.exceptions import PortalError  # noqa: E402
 
 
+def print_state(snapshot) -> None:
+    print(f"Estado detectado: {snapshot.status.value}")
+    print(f"URL sanitizada: {snapshot.safe_path or 'indisponível'}")
+    if snapshot.markers:
+        print("Marcadores estruturais: " + ", ".join(snapshot.markers))
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="POC acompanhada do navegador do portal.")
     parser.add_argument(
@@ -53,31 +60,37 @@ def run(argv: list[str] | None = None) -> int:
                 "Use o Inspector apenas para observar atributos estáveis. "
                 "Não copie dados fiscais, cookies ou conteúdo de sessão."
             )
+            print(
+                "Execução pausada pelo Playwright Inspector. "
+                "Clique em Resume para continuar."
+            )
             browser.open_inspector()
+            snapshot = session.current_state()
+            print_state(snapshot)
             checklist = write_inspection_checklist(
                 settings.get_portal_diagnostics_dir()
             )
             print(f"Checklist sem dados de página criado em: {checklist}")
-
-        input("Quando concluir o login, pressione ENTER para confirmar manualmente: ")
-        snapshot = session.confirm_operator_login()
-        if args.inspect and browser.page is not None:
-            inventory = write_safe_runtime_inventory(
-                browser.page,
-                settings.get_portal_diagnostics_dir(),
-                observed_hosts=browser.observed_hosts,
+            if browser.page is not None:
+                inventory = write_safe_runtime_inventory(
+                    browser.page,
+                    settings.get_portal_diagnostics_dir(),
+                    observed_hosts=browser.observed_hosts,
+                )
+                print(f"Inventário estrutural sanitizado criado em: {inventory}")
+        else:
+            snapshot = session.wait_for_authentication(
+                timeout_seconds=config.auth_timeout_seconds,
+                poll_interval_seconds=config.auth_poll_interval_ms / 1_000,
+                on_state_change=print_state,
             )
-            print(f"Inventário estrutural sanitizado criado em: {inventory}")
-        print(f"Confirmação do operador registrada no domínio: {snapshot.host}")
-        print(f"Estado conservador: {snapshot.status.value}")
+        print(f"Estado final observado: {snapshot.status.value}")
         print("Domínios observados (sem caminhos ou parâmetros):")
         for host in browser.observed_hosts:
             print(f"- {host}")
-        if snapshot.status != PortalStatus.AUTHENTICATED:
-            print("Autenticação automática ainda não comprovada por elementos validados.")
+        if snapshot.status != PortalStatus.AUTHENTICATED_DASHBOARD:
+            print("O Dashboard autenticado ainda não foi comprovado pelos marcadores validados.")
         print("A POC termina sem consultar ou baixar notas.")
-        if config.keep_browser_open:
-            input("Pressione ENTER para fechar o navegador: ")
         return 0
     except KeyboardInterrupt:
         print("POC cancelada pelo operador.")

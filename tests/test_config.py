@@ -14,6 +14,8 @@ EXPECTED_PORTAL_KEYS = {
     "PORTAL_DOWNLOAD_TEMP_DIR",
     "PORTAL_DIAGNOSTICS_DIR",
     "PORTAL_PAGE_TIMEOUT_SECONDS",
+    "PORTAL_AUTH_TIMEOUT_SECONDS",
+    "PORTAL_AUTH_POLL_INTERVAL_MS",
     "PORTAL_DOWNLOAD_TIMEOUT_SECONDS",
     "PORTAL_ACTION_DELAY_MS",
     "PORTAL_MAX_DOWNLOAD_RETRIES",
@@ -37,6 +39,8 @@ def test_safe_portal_defaults_are_complete(tmp_path: Path) -> None:
     assert settings.portal_headless is False
     assert settings.portal_require_manual_login is True
     assert settings.portal_page_timeout_seconds == 60
+    assert settings.portal_auth_timeout_seconds == 300
+    assert settings.portal_auth_poll_interval_ms == 750
     assert settings.portal_download_timeout_seconds == 120
     assert settings.portal_max_download_retries == 2
     assert settings.portal_max_period_days == 30

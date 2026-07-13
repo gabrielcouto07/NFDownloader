@@ -9,7 +9,7 @@ class PortalStatus(str, Enum):
     WAITING_LOGIN = "Aguardando login"
     AUTHENTICATION_IN_PROGRESS = "Autenticação em andamento"
     CAPTCHA_REQUIRED = "Verificação necessária"
-    AUTHENTICATED = "Autenticado"
+    AUTHENTICATED_DASHBOARD = "Autenticado"
     RECEIVED_NOTES_PAGE = "Notas Recebidas"
     ISSUED_NOTES_PAGE = "Notas Emitidas"
     SESSION_EXPIRED = "Sessão expirada"

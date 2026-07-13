@@ -20,7 +20,7 @@ class Settings(BaseSettings):
 
     portal_automation_enabled: bool = True
     portal_base_url: str = OFFICIAL_PORTAL_LOGIN_URL
-    portal_allowed_hosts: str = "www.nfse.gov.br,nfse.gov.br,certificado.nfse.gov.br"
+    portal_allowed_hosts: str = "www.nfse.gov.br,nfse.gov.br"
     portal_browser: str = "chromium"
     portal_headless: bool = False
     portal_user_data_dir: str = "./data/browser_profile"
@@ -28,6 +28,8 @@ class Settings(BaseSettings):
     portal_diagnostics_dir: str = "./data/portal_diagnostics"
     portal_action_delay_ms: int = 300
     portal_page_timeout_seconds: int = 60
+    portal_auth_timeout_seconds: int = 300
+    portal_auth_poll_interval_ms: int = 750
     portal_download_timeout_seconds: int = 120
     portal_max_download_retries: int = 2
     portal_max_period_days: int = 30

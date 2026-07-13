@@ -28,6 +28,8 @@ class ConnectionPanel(QGroupBox):
         self.close_button.setObjectName("closePortalButton")
         self.check_button.setObjectName("checkSessionButton")
         self.clear_button.setObjectName("clearSessionButton")
+        self.close_button.setEnabled(False)
+        self.check_button.setEnabled(False)
 
         layout = QGridLayout(self)
         layout.addWidget(QLabel("Status:"), 0, 0)
@@ -48,3 +50,13 @@ class ConnectionPanel(QGroupBox):
 
     def set_message(self, message: str) -> None:
         self.instructions.setText(message)
+
+    def set_browser_open(self, is_open: bool) -> None:
+        self.open_button.setEnabled(not is_open)
+        self.close_button.setEnabled(is_open)
+        self.check_button.setEnabled(is_open)
+        self.clear_button.setEnabled(not is_open)
+
+    def set_authenticated(self) -> None:
+        self.set_browser_open(True)
+        self.status_value.setText(PortalStatus.AUTHENTICATED_DASHBOARD.value)

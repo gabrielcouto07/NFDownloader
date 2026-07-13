@@ -20,6 +20,7 @@ class FakePage:
         self.goto_calls: list[tuple[str, dict[str, object]]] = []
         self.pause_calls = 0
         self.events: dict[str, object] = {}
+        self.texts: set[str] = set()
 
     def is_closed(self) -> bool:
         return self.closed
@@ -36,6 +37,30 @@ class FakePage:
 
     def pause(self) -> None:
         self.pause_calls += 1
+
+    def get_by_text(self, text: str, *, exact: bool):
+        return FakeLocator(text in self.texts)
+
+    def locator(self, selector: str):
+        return FakeLocator(False)
+
+
+class FakeLocator:
+    def __init__(self, visible: bool):
+        self.visible = visible
+
+    @property
+    def first(self):
+        return self
+
+    def nth(self, index: int):
+        return self if index == 0 else FakeLocator(False)
+
+    def count(self) -> int:
+        return int(self.visible)
+
+    def is_visible(self) -> bool:
+        return self.visible
 
 
 class FakeContext:
@@ -138,7 +163,7 @@ def test_browser_is_visible_persistent_and_closes_cleanly(tmp_path: Path) -> Non
     assert runtime.stopped is True
 
 
-def test_login_remains_manual_and_confirmation_requires_allowed_domain(tmp_path: Path) -> None:
+def test_login_remains_manual_and_dashboard_requires_structural_evidence(tmp_path: Path) -> None:
     browser_config = config(tmp_path)
     runtime = FakeRuntime()
     browser = BrowserManager(
@@ -148,14 +173,13 @@ def test_login_remains_manual_and_confirmation_requires_allowed_domain(tmp_path:
     session = SessionManager(browser, PortalStateDetector(browser_config.allowed_hosts))
 
     waiting = session.open_for_manual_login()
-    runtime.context.pages[0].url = (
-        "https://portal-exemplo.nfse.gov.br/EmissorNacional/Notas/Recebidas"
-    )
-    confirmed = session.confirm_operator_login()
+    runtime.context.pages[0].url = "https://portal-exemplo.nfse.gov.br/EmissorNacional/Dashboard"
+    runtime.context.pages[0].texts.add("PORTAL CONTRIBUINTE")
+    confirmed = session.current_state()
 
     assert waiting.status == PortalStatus.WAITING_LOGIN
-    assert confirmed.status == PortalStatus.AUTHENTICATION_IN_PROGRESS
-    assert confirmed.evidence == "operator_confirmation_without_validated_selector"
+    assert confirmed.status == PortalStatus.AUTHENTICATED_DASHBOARD
+    assert confirmed.evidence == "authenticated_dashboard_markers"
     assert not hasattr(runtime.context.pages[0], "fill")
     browser.close()
 

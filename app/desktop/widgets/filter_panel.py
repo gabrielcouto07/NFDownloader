@@ -69,6 +69,9 @@ class FilterPanel(QGroupBox):
             lambda: self._set_period(QDate(today.year(), today.month(), 1), today)
         )
 
+    def set_controls_enabled(self, enabled: bool) -> None:
+        self.setEnabled(enabled)
+
     def _set_period(self, start: QDate, end: QDate) -> None:
         self.date_from.setDate(start)
         self.date_to.setDate(end)

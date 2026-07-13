@@ -27,3 +27,11 @@ class PortalNavigationError(PortalError):
 
 class PortalSessionError(PortalError):
     pass
+
+
+class PortalAuthenticationTimeout(PortalSessionError):
+    pass
+
+
+class PortalAuthenticationCancelled(PortalSessionError):
+    pass
