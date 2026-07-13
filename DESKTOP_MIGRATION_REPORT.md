@@ -60,6 +60,9 @@ recuperável pela tag de rollback, não como código morto no produto.
 - build PyInstaller fica para a etapa de empacotamento;
 - o `.env` local ainda contém uma identificação empresarial antiga e ignorada; o operador pode
   removê-la quando confirmar que nenhum uso externo depende dela.
+- o repositório Git pai ainda contém nomes de dois arquivos PFX no histórico; o arquivo atual está
+  deletado do worktree, mas revogação/substituição e `git-filter-repo` continuam necessários sob
+  coordenação do responsável.
 
 ## Próxima etapa
 

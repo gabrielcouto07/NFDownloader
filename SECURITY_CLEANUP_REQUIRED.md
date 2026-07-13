@@ -21,22 +21,23 @@ copiados para este relatório.
 | Código ativo antigo | O suporte a leitura de certificado, cliente remoto, servidor e serviços legados foi removido no commit de ruptura arquitetural. | Coberto por teste estrutural para impedir retorno. |
 | Testes antigos | Os testes exclusivos de certificado, API, worker e servidor foram removidos; validações XML/PDF foram reescritas sem cliente remoto. | Manter a nova suíte estrutural ativa. |
 | Documentação antiga | Tutorial, guia técnico, manual PDF e README antigo foram removidos ou substituídos. | Manter somente documentos de migração e desktop. |
-| Workspace atual | Nenhum arquivo `.pfx`, `.p12`, `.pem` ou `.key` foi encontrado fora dos ambientes virtuais. | Nenhum certificado precisou ser apagado ou movido. |
-| Git atual/histórico por nome | Apenas `.env.example` aparece; não foi encontrado `.env` real nem arquivo de certificado versionado. | Não reescrever histórico automaticamente. Fazer auditoria especializada antes de publicar o repositório. |
+| Workspace atual | Nenhum arquivo `.pfx`, `.p12`, `.pem` ou `.key` está presente fisicamente fora dos ambientes virtuais. | Não restaurar certificado no diretório do projeto. |
+| Git do repositório interno | Apenas `.env.example` aparece; não foi encontrado `.env` real nem arquivo de certificado versionado nesse repositório. | Manter as barreiras e não reescrever automaticamente. |
+| Git do repositório pai `DownloaderNF` | `MEDICAL.pfx` ainda é rastreado e aparece deletado no worktree. O histórico por nome também contém `MEDICAL.pfx` e `MEDICAL 2.pfx`. O conteúdo não foi aberto. | Tratar como exposição potencial, validar revogação/substituição e limpar o histórico do repositório pai de forma coordenada. |
 
 O CNPJ é dado empresarial potencialmente sensível, mas não é senha. O valor local não foi lido
 por esta auditoria. O novo aplicativo não precisa dessa configuração para autenticar no portal.
 
 ## Risco do histórico
 
-A ausência de um arquivo com extensão de certificado no histórico não prova que nenhum segredo
-tenha sido colado em arquivos de texto. Os identificadores da configuração antiga aparecem em
-revisões de `.env.example`, `README.md` e `Tutorial pro código.txt`. Antes de tornar o repositório
-público, recomenda-se executar um scanner de segredos e revisar esses commits sem registrar os
-valores encontrados em tickets ou logs.
+A ausência física do certificado não elimina as cópias do Git pai. Os nomes de dois arquivos PFX
+foram confirmados no histórico do repositório externo. Além disso, identificadores da configuração
+antiga aparecem em revisões de `.env.example`, `README.md` e `Tutorial pro código.txt`. Antes de
+tornar qualquer um dos repositórios público, recomenda-se executar um scanner de segredos e
+revisar os commits sem registrar valores em tickets ou logs.
 
-Se uma senha, chave privada ou certificado real já tiver sido commitido, removê-lo do commit mais
-novo não elimina as cópias anteriores. Nesse caso:
+Um arquivo com extensão de certificado foi commitido no repositório pai. Removê-lo do worktree
+mais novo não elimina as cópias anteriores. Portanto:
 
 1. revogue ou substitua imediatamente o certificado;
 2. troque a senha associada;
@@ -46,8 +47,8 @@ novo não elimina as cópias anteriores. Nesse caso:
 
 ## Comandos sugeridos, não executados
 
-Use `git-filter-repo` somente depois de confirmar uma exposição real e coordenar a reescrita com
-todos os usuários do repositório:
+Use `git-filter-repo` no repositório pai somente depois de coordenar a reescrita com todos os
+usuários:
 
 ```powershell
 # Remover certificados que tenham existido em qualquer caminho do histórico
