@@ -11,9 +11,6 @@ set "PYTHON=%CD%\venv\Scripts\python.exe"
 "%PYTHON%" -m pip install --disable-pip-version-check -r requirements.txt
 if errorlevel 1 exit /b 1
 
-"%PYTHON%" -m playwright install chromium
-if errorlevel 1 exit /b 1
-
 "%PYTHON%" -m pip check
 if errorlevel 1 exit /b 1
 

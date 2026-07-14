@@ -1,159 +1,85 @@
 # Fiscal Downloader
 
-Aplicação desktop Windows para automação assistida do Portal Nacional da NFS-e.
+Aplicativo desktop Windows para manter um catálogo local de NFS-e pela API oficial do Ambiente de Dados Nacional e exportar XML/PDF por período.
 
-O produto abre um navegador visível controlado pelo Playwright. Login, escolha de certificado,
-senha, Gov.br, MFA, CAPTCHA e qualquer confirmação são realizados manualmente pelo usuário no
-navegador. O aplicativo não lê certificado, não captura credenciais e não registra dados da
-sessão.
+## Fluxo
 
-## Estado desta entrega
+1. abra `FiscalDownloader.exe`;
+2. selecione e verifique o certificado instalado no Windows;
+3. escolha Recebidas ou Emitidas, período, XML/PDF e canceladas;
+4. escolha a pasta de destino;
+5. clique em **Consultar e Baixar**.
 
-Disponível:
+O aplicativo atualiza o catálogo, consulta o SQLite local e exporta os arquivos. Não abre navegador, não exibe CAPTCHA, não inicia servidor e não solicita PFX ou senha.
 
-- interface desktop PySide6;
-- instância única por computador;
-- abrir e fechar o portal;
-- navegador visível com perfil local dedicado;
-- bloqueio de duas instâncias do navegador;
-- detecção automática do Dashboard autenticado por URL e marcador estrutural validado;
-- polling de autenticação fora da thread principal da interface;
-- limpeza confirmada da sessão local;
-- filtros visuais de tipo, período, formato e notas canceladas;
-- consulta assistida de Notas Recebidas/Emitidas no worker do Playwright;
-- leitura sanitizada da tabela e exibição das notas encontradas na interface;
-- período máximo validado em 30 dias;
-- seleção e validação de pasta local, mapeada ou UNC acessível;
-- SQLite local somente para histórico/preferências da nova arquitetura;
-- validação independente de XML e PDF;
-- nomes de arquivo seguros para Windows;
-- modo acompanhado com Playwright Inspector.
+## Estado validado
 
-Ainda não disponível:
+- Windows Certificate Store enumerado com metadados mascarados;
+- mTLS WinHTTP/Schannel validado contra o Swagger oficial protegido, HTTP 200;
+- cliente oficial `/DFe/{NSU}` implementado sem retry automático;
+- cursor interno único, inbox durável, retomada, lock e rate limit persistido;
+- XML GZip/base64, parser de layouts, classificação e catálogo SQLite;
+- cobertura conservadora e filtro local por data;
+- PDF oficial opcional, validado antes do cache;
+- exportação local/UNC, atômica, idempotente e organizada;
+- desktop responsivo com progresso/cancelamento;
+- 124 testes automatizados aprovados em checkout limpo;
+- build `dist/FiscalDownloader/FiscalDownloader.exe` gerado e iniciado em smoke test sem processo de navegador.
 
-- download de XML ou PDF;
-- empacotamento PyInstaller.
+Ainda exige validação acompanhada: a primeira chamada fiscal `/DFe`, carga real, XML/PDF real e teste UNC no compartilhamento do time. O endpoint DANFSe existente está oficialmente anunciado para descontinuação a partir de 15/07/2026; ausência de PDF nunca impede o XML.
 
-Os filtros e o botão `Consultar notas` são liberados quando o Dashboard autenticado é detectado.
-A consulta navega para a tela selecionada, preenche as datas, aciona `Filtrar`, aguarda a tabela
-estabilizar, percorre a paginação tradicional e exibe todas as notas retornadas pelo portal. O
-download ainda não é iniciado nesta etapa.
-
-## Instalação no Windows
-
-Requisitos: Python 3.11 ou superior e acesso para instalar o Chromium do Playwright.
+## Instalação para desenvolvimento
 
 ```powershell
 cd C:\caminho\para\nfe_downloader
 .\install_desktop.bat
-```
-
-O script cria `venv`, instala `requirements.txt`, instala o Chromium compatível e executa a
-verificação de dependências.
-
-## Configuração
-
-O `.env` é opcional e nunca deve ser versionado. Para configurar o portal:
-
-```powershell
-Copy-Item .env.example .env
-```
-
-A URL operacional confirmada é:
-
-```env
-PORTAL_BASE_URL=https://www.nfse.gov.br/EmissorNacional/Login
-```
-
-Não inclua usuário, senha, token ou parâmetro na URL. O domínio precisa pertencer à lista
-`PORTAL_ALLOWED_HOSTS`.
-
-As configurações de timeout/polling, perfil, temporários, diagnósticos, retries e período máximo estão
-documentadas em `.env.example`. Não existem aliases duplicados para os domínios permitidos.
-
-## Iniciar o desktop
-
-Forma direta solicitada:
-
-```powershell
-.\venv\Scripts\python.exe .\scripts\run_desktop.py
-```
-
-Atalho Windows:
-
-```powershell
 .\run_desktop.bat
 ```
 
-Nenhum servidor HTTP ou Uvicorn é iniciado.
+Não é necessário instalar Chromium.
 
-## Fluxo disponível
-
-1. Abra o aplicativo.
-2. Clique em `Abrir Portal`.
-3. Faça login e selecione o certificado manualmente no navegador.
-4. Resolva manualmente qualquer verificação apresentada.
-5. Aguarde a detecção automática do Dashboard; o status muda para `Autenticado` e os filtros são
-   liberados em poucos segundos.
-6. Escolha o período e clique em `Consultar notas`; o aplicativo tenta abrir a tela de recebidas ou
-   emitidas e mostra os resultados na tabela.
-7. `Verificar sessão` apenas força uma leitura imediata, sem confirmação manual de login.
-8. Escolha uma pasta de destino e feche o portal pelo aplicativo ao terminar.
-
-O login continua integralmente humano. Somente a detecção do resultado da autenticação é
-automática e usa a rota `/EmissorNacional/Dashboard`, ausência da tela de login e pelo menos um
-marcador estrutural confirmado.
-
-## Inspeção acompanhada
+## Build
 
 ```powershell
-.\venv\Scripts\python.exe .\scripts\run_portal_poc.py --inspect
+.\venv\Scripts\python.exe .\scripts\build_windows.py
 ```
 
-Esse modo informa explicitamente que a execução está pausada. Depois de clicar em `Resume`, o
-script reavalia imediatamente a página atual e cria o checklist/inventário sanitizado. Ele
-não exporta HTML, tabela, cookies, tokens ou conteúdo fiscal. Consulte
-[PORTAL_AUTOMATION_POC.md](PORTAL_AUTOMATION_POC.md).
+Distribua a pasta `dist\FiscalDownloader` inteira. Consulte [BUILD_WINDOWS.md](BUILD_WINDOWS.md).
+
+## Dados locais
+
+Por padrão:
+
+```text
+%LOCALAPPDATA%\FiscalDownloader\
+  fiscal_downloader.db
+  catalog\
+  reports\
+  logs\
+```
+
+O cache técnico não é a pasta escolhida pelo usuário. Exportações podem ser repetidas sem apagar ou mover o cache.
+
+## Configuração
+
+`.env` é opcional e ignorado pelo Git. Copie `.env.example` apenas para trocar ambiente, timeout ou caminhos locais. Não coloque certificado, senha, chave privada, token ou CNPJ no arquivo.
+
+O padrão é Homologação. Troque para Produção somente depois de concluir o checklist real.
 
 ## Testes
 
 ```powershell
-.\venv\Scripts\python.exe -m pytest tests -q
+.\venv\Scripts\python.exe -m pytest -q
+.\venv\Scripts\python.exe -m pip check
 ```
 
-A suíte cobre navegador visível, login manual, Dashboard, prioridade de CAPTCHA/sessão expirada,
-polling e cancelamento, sinais Qt, responsividade, perfil/locks, destino, UNC, período, nomes,
-validação XML/PDF, sanitização e ausência estrutural da arquitetura removida.
+## Documentação
 
-## Estrutura atual
-
-```text
-app/
-  desktop/       # janela, widgets e controlador Qt/Playwright
-  domain/        # modelos e enums sem dependência de UI
-  downloads/     # destino, nomes, validação e quarentena
-  persistence/   # SQLite local de operações, itens e preferências
-  portal/        # navegador, sessão, estado, perfil e registro de seletores
-scripts/
-  run_desktop.py
-  run_portal_poc.py
-tests/
-  desktop/
-  downloads/
-  portal/
-```
-
-## Segurança e rollback
-
-- perfil, temporários, diagnósticos, bancos, logs, ambientes e segredos são ignorados;
-- não existe configuração de senha ou arquivo de certificado no código ativo;
-- o perfil nunca deve ser copiado para rede;
-- o histórico Git não foi reescrito;
-- rollback: tag `pre-portal-refactor-20260713`.
-
-Documentos da migração:
-
-- [PROJECT_CLEANUP_PLAN.md](PROJECT_CLEANUP_PLAN.md)
-- [SECURITY_CLEANUP_REQUIRED.md](SECURITY_CLEANUP_REQUIRED.md)
-- [DESKTOP_MIGRATION_REPORT.md](DESKTOP_MIGRATION_REPORT.md)
-- [PORTAL_REFACTOR_ANALYSIS.md](PORTAL_REFACTOR_ANALYSIS.md)
+- [Arquitetura final](FINAL_ADN_ARCHITECTURE.md)
+- [Endpoints oficiais](OFFICIAL_ENDPOINTS_VALIDATION.md)
+- [Certificado Windows](CERTIFICATE_STORE_GUIDE.md)
+- [Primeira carga](FIRST_CATALOG_LOAD_GUIDE.md)
+- [Guia do usuário](USER_GUIDE.md)
+- [Solução de problemas](TROUBLESHOOTING.md)
+- [Checklist de release](RELEASE_CHECKLIST.md)
+- [Relatório de migração](MIGRATION_FINAL_REPORT.md)

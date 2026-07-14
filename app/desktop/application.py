@@ -9,14 +9,15 @@ from PySide6.QtCore import QLockFile
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from app.config import PROJECT_ROOT, Settings
-from app.desktop.controllers.portal_controller import PortalController
+from app.certificate import CertificateStoreService, WindowsCertificateProvider
+from app.desktop.catalog_controller import CatalogController
+from app.desktop.catalog_window import CatalogMainWindow
 from app.desktop.crash_reporting import (
     configure_desktop_logging,
     install_global_exception_handlers,
 )
-from app.desktop.main_window import MainWindow
+from app.desktop.workflow import DesktopWorkflowService
 from app.persistence import LocalDatabase, SettingsRepository
-from app.portal import PortalBrowserConfig
 
 
 class ApplicationLock:
@@ -32,21 +33,26 @@ class ApplicationLock:
         self._lock.unlock()
 
 
-def build_main_window(settings: Settings) -> MainWindow:
+def build_main_window(settings: Settings) -> CatalogMainWindow:
     settings.prepare_local_directories()
     database = LocalDatabase(settings.get_desktop_database_path())
     database.initialize()
     repository = SettingsRepository(database)
-    portal_config = PortalBrowserConfig.from_app_settings(settings)
-    controller = PortalController(portal_config)
-    return MainWindow(controller, repository)
+    certificate_service = CertificateStoreService(WindowsCertificateProvider())
+    workflow = DesktopWorkflowService(settings, certificate_service, database)
+    controller = CatalogController(workflow)
+    return CatalogMainWindow(
+        controller,
+        repository,
+        environment=settings.adn_environment,
+    )
 
 
 def run_application(argv: list[str] | None = None, *, settings: Settings | None = None) -> int:
     active_settings = settings or Settings()
     application = QApplication.instance() or QApplication(argv or [])
     application.setApplicationName(active_settings.app_name)
-    crash_log = PROJECT_ROOT / "logs" / "desktop_crash.log"
+    crash_log = active_settings.get_desktop_database_path().parent / "logs" / "desktop_crash.log"
     configure_desktop_logging(crash_log, active_settings.log_level)
     install_global_exception_handlers(application, crash_log)
     logger = logging.getLogger(__name__)
@@ -73,5 +79,5 @@ def run_application(argv: list[str] | None = None, *, settings: Settings | None 
         window = locals().get("window")
         if window is not None:
             logger.info("Encerramento do desktop solicitado pelo event loop.")
-            window.portal_controller.shutdown()
+            window.controller.shutdown()
         lock.release()
