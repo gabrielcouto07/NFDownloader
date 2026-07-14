@@ -4,6 +4,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Signal
 
 from app.certificate.models import CertificateInfo, CertificateValidation
+from app.catalog.models import CatalogCoverage
 from app.desktop.catalog_window import CatalogMainWindow
 from app.persistence.database import LocalDatabase
 from app.persistence.repositories import SettingsRepository
@@ -12,6 +13,7 @@ from app.persistence.repositories import SettingsRepository
 class Controller(QObject):
     certificates_loaded = Signal(object)
     certificate_verified = Signal(object)
+    catalog_coverage_loaded = Signal(object)
     operation_started = Signal(str)
     progress_changed = Signal(str, int, int)
     operation_completed = Signal(object)
@@ -30,6 +32,21 @@ class Controller(QObject):
     def verify_certificate(self, thumbprint):
         self.certificate_verified.emit(
             CertificateValidation(True, "Certificado pronto para uso.", self.certificate)
+        )
+        now = datetime.now(timezone.utc)
+        self.catalog_coverage_loaded.emit(
+            CatalogCoverage(
+                company_cnpj=self.certificate.cnpj or "",
+                environment="homologacao",
+                first_contiguous_nsu=1,
+                last_contiguous_nsu=10,
+                earliest_document_date=now.date(),
+                latest_document_date=now.date(),
+                last_sync_at=now,
+                initial_load_completed=True,
+                continuous=True,
+                warnings=(),
+            )
         )
 
     def execute(self, thumbprint, request):
@@ -96,6 +113,7 @@ def test_verification_enables_operation_and_builds_request(qapp, tmp_path: Path)
     view.certificate_panel.verify_button.click()
     qapp.processEvents()
     assert view.execute_button.isEnabled()
+    assert "filtros usam somente o catálogo local" in view.coverage_label.text()
     view.execute_button.click()
     qapp.processEvents()
 

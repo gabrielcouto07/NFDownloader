@@ -6,11 +6,12 @@ Aplicativo desktop Windows para manter um catálogo local de NFS-e pela API ofic
 
 1. abra `FiscalDownloader.exe`;
 2. selecione e verifique o certificado instalado no Windows;
-3. escolha Recebidas ou Emitidas, período, XML/PDF e canceladas;
-4. escolha a pasta de destino;
-5. clique em **Consultar e Baixar**.
+3. na primeira utilização, clique em **Atualizar catálogo** e aguarde a carga inicial terminar;
+4. escolha Recebidas ou Emitidas, período, XML/DANFSe e canceladas;
+5. escolha a pasta de destino;
+6. clique em **Consultar e Baixar** para usar somente o catálogo local.
 
-O aplicativo atualiza o catálogo, consulta o SQLite local e exporta os arquivos. Não abre navegador, não exibe CAPTCHA, não inicia servidor e não solicita PFX ou senha.
+**Atualizar catálogo** é a única operação que consulta a distribuição do ADN. **Consultar e Baixar** filtra o SQLite local e só acessa o serviço DANFSe quando um PDF solicitado ainda não está em cache. O aplicativo não abre navegador, não exibe CAPTCHA, não inicia servidor e não solicita PFX ou senha.
 
 ## Estado validado
 
@@ -23,10 +24,10 @@ O aplicativo atualiza o catálogo, consulta o SQLite local e exporta os arquivos
 - PDF oficial opcional, validado antes do cache;
 - exportação local/UNC, atômica, idempotente e organizada;
 - desktop responsivo com progresso/cancelamento;
-- 126 testes automatizados aprovados em checkout limpo;
-- build corrigido `dist-validated/FiscalDownloader/FiscalDownloader.exe` gerado a partir de checkout limpo e iniciado em smoke test sem processo de navegador.
+- 129 testes automatizados aprovados em checkout limpo;
+- build final `dist-final/FiscalDownloader/FiscalDownloader.exe` gerado a partir de checkout limpo e iniciado em smoke test sem processo de navegador.
 
-Uma chamada fiscal real ao `/DFe` em Homologação foi validada: HTTP 200, inbox persistida, cursor avançado, 9 NFS-e e 1 evento processados, além da exportação temporária de 9 XMLs válidos. Ainda faltam concluir a carga até o fim da distribuição, testar PDF real e validar um compartilhamento UNC. O endpoint DANFSe existente está oficialmente anunciado para descontinuação a partir de 15/07/2026; ausência de PDF nunca impede o XML.
+Duas chamadas controladas ao `/DFe` em Homologação concluíram a carga inicial: a primeira entregou 9 NFS-e e 1 evento; a segunda retornou o marcador terminal `E2220`, sem novos documentos. Uma chamada DANFSe retornou HTTP 200 e produziu PDF válido. XML e PDF reais foram exportados juntos e revalidados sem nova chamada. Ainda falta validar um compartilhamento UNC. O endpoint DANFSe existente está oficialmente anunciado para descontinuação a partir de 15/07/2026; ausência de PDF nunca impede o XML.
 
 ## Instalação para desenvolvimento
 

@@ -16,6 +16,8 @@ Não há estimativa por data, busca binária ou promessa de quantidade fixa de m
 
 Se o serviço solicitar pausa, aguarde o horário informado. Não clique repetidamente.
 
+O serviço pode encerrar a sequência com `NENHUM_DOCUMENTO_LOCALIZADO` e código `E2220`. O aplicativo trata essa combinação como fim normal da carga, não como erro e não altera o cursor nessa resposta vazia.
+
 ## Interpretação de cobertura
 
 - **Período totalmente disponível**: carga inicial concluída, sequência íntegra e período dentro do intervalo conhecido;

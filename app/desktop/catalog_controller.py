@@ -52,6 +52,7 @@ class WorkflowWorker(QThread):
 class CatalogController(QObject):
     certificates_loaded = Signal(object)
     certificate_verified = Signal(object)
+    catalog_coverage_loaded = Signal(object)
     operation_started = Signal(str)
     progress_changed = Signal(str, int, int)
     operation_completed = Signal(object)
@@ -70,7 +71,12 @@ class CatalogController(QObject):
 
     def verify_certificate(self, thumbprint: str) -> None:
         try:
-            self.certificate_verified.emit(self.service.verify_certificate(thumbprint))
+            validation = self.service.verify_certificate(thumbprint)
+            self.certificate_verified.emit(validation)
+            if validation.valid:
+                self.catalog_coverage_loaded.emit(
+                    self.service.get_catalog_coverage(thumbprint)
+                )
         except Exception as exc:
             self.operation_failed.emit(type(exc).__name__, str(exc))
 

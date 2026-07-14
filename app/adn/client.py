@@ -108,7 +108,15 @@ class AdnDistributionClient:
             http_status=response.status_code,
             raw_payload=response.body,
         )
-        if parsed.processing_status == ProcessingStatus.REJECTION or parsed.errors:
+        terminal_empty = (
+            parsed.processing_status == ProcessingStatus.NO_DOCUMENTS
+            and not parsed.items
+            and bool(parsed.errors)
+            and all(message.code == "E2220" for message in parsed.errors)
+        )
+        if parsed.processing_status == ProcessingStatus.REJECTION or (
+            parsed.errors and not terminal_empty
+        ):
             codes = tuple(message.code for message in parsed.errors if message.code)
             raise AdnRejectionError(
                 "A API oficial rejeitou a consulta" + (f" ({', '.join(codes)})" if codes else "") + ".",

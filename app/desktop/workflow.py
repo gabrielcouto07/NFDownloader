@@ -92,6 +92,11 @@ class DesktopWorkflowService:
     def verify_certificate(self, thumbprint: str):
         return self.certificates.validate(thumbprint)
 
+    def get_catalog_coverage(self, thumbprint: str) -> CatalogCoverage | None:
+        certificate, environment, components = self._components(thumbprint)
+        _, _, coverage, _, _ = components
+        return coverage.get(certificate.cnpj or "", environment.value)
+
     def update_catalog(
         self,
         thumbprint: str,
@@ -124,17 +129,13 @@ class DesktopWorkflowService:
     ) -> WorkflowSummary:
         request.validate()
         certificate, environment, components = self._components(thumbprint)
-        sync_service, documents_repository, coverage_service, pdf_provider, exporter = components
+        _, documents_repository, coverage_service, pdf_provider, exporter = components
         company_cnpj = certificate.cnpj or ""
-        sync = sync_service.sync(
-            company_cnpj,
-            environment.value,
-            max_batches=self.settings.adn_max_batches_per_update,
-            cancelled=cancelled,
-            on_progress=progress,
-        )
+        # Date filters are deliberately local. Network distribution is only
+        # performed by the explicit "Atualizar catálogo" operation.
+        sync = SyncSummary(0, 0, 0, 0, 0, False, False)
         if progress:
-            progress("Verificando cobertura", sync.batches, sync.documents_read)
+            progress("Consultando catálogo local", 0, 0)
         assessment = coverage_service.assess(
             company_cnpj,
             environment.value,

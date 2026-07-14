@@ -11,9 +11,11 @@ __pycache__/
 .Python
 build/
 build-validated/
+build-final/
 develop-eggs/
 dist/
 dist-validated/
+dist-final/
 /downloads/
 eggs/
 .eggs/

@@ -19,21 +19,23 @@ A solução atual usa o identificador sequencial somente para consumir o próxim
 ## Validações
 
 - baseline: 107 aprovados e 1 falha por `.env.example` removido;
-- checkout limpo do `HEAD`: 126 aprovados;
-- worktree atual, incluindo testes locais preexistentes preservados: 147 aprovados;
+- checkout limpo do `HEAD`: 129 aprovados;
+- worktree atual, incluindo testes locais preexistentes preservados: 150 aprovados;
 - dependências: íntegras;
 - certificado: um candidato vigente, com chave privada e cadeia válida;
 - Swagger Homologação: HTTP 200 por certificado Windows;
-- build corrigido: 254 arquivos, 152.209.073 bytes;
-- executável corrigido: 5.622.181 bytes;
-- SHA-256 do executável corrigido: `161F49B51F7E053EA6010CC277B3EC91E9C722E6F4BC86A2A6E9A906B03354C3`;
+- build final: 254 arquivos, 152.210.285 bytes;
+- executável final: 5.623.393 bytes;
+- SHA-256 do executável final: `CEDBD3064BDD1A538E352D6E93F44E4B7A9A7D748F400E447F6C8F63A28DE5F2`;
 - smoke: processo estável, zero processos-filhos e nenhum artefato Chromium/Playwright.
 
 ## Validação fiscal real
 
-Após confirmação objetiva do operador, foi executada exatamente uma chamada `/DFe` em Homologação. A resposta HTTP 200 foi persistida antes do cursor e trouxe 9 NFS-e e 1 evento. O evento real revelou a raiz XML `evento`; o parser foi corrigido e a inbox foi reprocessada sem nova chamada HTTP, terminando com 9 notas catalogadas, 1 cancelamento aplicado e zero falhas.
+Após confirmação objetiva do operador, a primeira chamada `/DFe` em Homologação retornou HTTP 200, foi persistida antes do cursor e trouxe 9 NFS-e e 1 evento. O evento real revelou a raiz XML `evento`; o parser foi corrigido e a inbox foi reprocessada sem nova chamada HTTP, terminando com 9 notas catalogadas, 1 cancelamento aplicado e zero falhas.
 
-Uma exportação temporária confirmou 9 XMLs reais válidos, sem falhas. A carga inicial ainda não chegou ao fim da distribuição, portanto a cobertura do período continua parcial. PDF real e UNC continuam pendentes.
+A segunda chamada `/DFe` retornou o estado terminal `NENHUM_DOCUMENTO_LOCALIZADO` com `E2220`. O tratamento foi corrigido para reconhecer esse contrato real como fim normal, sem avanço artificial do cursor. A carga inicial ficou completa e contínua, sem lotes pendentes.
+
+Uma chamada DANFSe retornou HTTP 200 e PDF válido. A exportação temporária confirmou os 9 XMLs reais e, para a nota do teste, XML e DANFSe válidos exportados juntos. UNC continua pendente.
 
 ## PDF
 
@@ -46,7 +48,6 @@ As tabelas existentes de operações, itens e preferências foram preservadas. A
 ## Limitações e riscos
 
 - regra oficial de retenção/inatividade não publicada;
-- carga inicial real ainda não concluída até o fim da distribuição;
 - descontinuação iminente do DANFSe;
 - A3 pode exigir middleware/PIN;
 - UNC, assinatura de código e proteção corporativa exigem validação no ambiente fiscal.

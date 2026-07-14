@@ -58,12 +58,20 @@ class CatalogSyncService:
                         pending.last_nsu,
                         http_status=response.http_status,
                     )
+                else:
+                    self.cursors.record_empty_success(
+                        company_cnpj,
+                        environment,
+                        response.http_status,
+                    )
                 summary = self._process(company_cnpj, environment, pending, response)
                 batches += 1
                 read += summary.read
                 cataloged += summary.cataloged
                 unsupported += summary.unsupported
                 failed += summary.failed
+                if not response.items:
+                    reached_end = True
 
             cursor = self.cursors.get_or_create(company_cnpj, environment)
             now = datetime.now(timezone.utc)
@@ -75,7 +83,7 @@ class CatalogSyncService:
                     retry_after_seconds=seconds,
                 )
 
-            while batches < max(1, max_batches):
+            while batches < max(1, max_batches) and not reached_end:
                 if cancelled():
                     was_cancelled = True
                     break

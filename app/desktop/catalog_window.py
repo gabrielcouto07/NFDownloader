@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.catalog.models import CatalogDocument, CoverageStatus
+from app.catalog.models import CatalogCoverage, CatalogDocument, CoverageStatus
 from app.certificate.models import CertificateInfo
 from app.desktop.workflow import (
     CatalogQueryRequest,
@@ -87,7 +87,16 @@ class CertificatePanel(QGroupBox):
 
 
 class CatalogResultsTable(QTableWidget):
-    HEADERS = ("Emissão", "Número", "Prestador", "Tomador", "Valor", "Situação", "XML", "PDF")
+    HEADERS = (
+        "Emissão",
+        "Número",
+        "Prestador",
+        "Tomador",
+        "Valor",
+        "Situação",
+        "XML",
+        "DANFSe (PDF)",
+    )
 
     def __init__(self) -> None:
         super().__init__(0, len(self.HEADERS))
@@ -142,7 +151,13 @@ class CatalogMainWindow(QMainWindow):
         self.progress.setValue(0)
 
         self.execute_button = QPushButton("Consultar e Baixar")
+        self.execute_button.setToolTip(
+            "Consulta somente o catálogo local; não chama a distribuição do ADN."
+        )
         self.update_button = QPushButton("Atualizar catálogo")
+        self.update_button.setToolTip(
+            "Consome sequencialmente os novos lotes oficiais até o fim disponível."
+        )
         self.cancel_button = QPushButton("Cancelar")
         self.open_folder_button = QPushButton("Abrir pasta")
         self.report_button = QPushButton("Ver relatório")
@@ -195,8 +210,8 @@ class CatalogMainWindow(QMainWindow):
         self.date_to.setCalendarPopup(True)
         self.format_combo = QComboBox()
         self.format_combo.addItem("XML", ("xml",))
-        self.format_combo.addItem("PDF", ("pdf",))
-        self.format_combo.addItem("XML + PDF", ("xml", "pdf"))
+        self.format_combo.addItem("DANFSe (PDF)", ("pdf",))
+        self.format_combo.addItem("XML + DANFSe (PDF)", ("xml", "pdf"))
         self.cancelled_checkbox = QCheckBox("Incluir canceladas")
         self.cancelled_checkbox.setChecked(True)
         shortcuts = (
@@ -251,6 +266,7 @@ class CatalogMainWindow(QMainWindow):
         self.report_button.clicked.connect(self._open_report)
         self.controller.certificates_loaded.connect(self._certificates_loaded)
         self.controller.certificate_verified.connect(self._certificate_verified_result)
+        self.controller.catalog_coverage_loaded.connect(self._catalog_coverage_loaded)
         self.controller.operation_started.connect(self._operation_started)
         self.controller.progress_changed.connect(self._progress_changed)
         self.controller.operation_completed.connect(self._operation_completed)
@@ -288,6 +304,28 @@ class CatalogMainWindow(QMainWindow):
         self.statusBar().showMessage(message)
         if not valid:
             QMessageBox.warning(self, "Certificado", message)
+
+    def _catalog_coverage_loaded(self, coverage: object) -> None:
+        if not isinstance(coverage, CatalogCoverage):
+            self.coverage_label.setText(
+                "Catálogo ainda não carregado. Use Atualizar catálogo uma vez."
+            )
+            return
+        timestamp = (
+            coverage.last_sync_at.astimezone().strftime("%d/%m/%Y %H:%M")
+            if coverage.last_sync_at
+            else "data desconhecida"
+        )
+        if coverage.initial_load_completed and coverage.continuous:
+            self.coverage_label.setText(
+                f"Carga inicial concluída; filtros usam somente o catálogo local. "
+                f"Última atualização em {timestamp}."
+            )
+        else:
+            self.coverage_label.setText(
+                f"Carga inicial parcial; atualize o catálogo para completar. "
+                f"Última atualização em {timestamp}."
+            )
 
     def _choose_destination(self) -> None:
         selected = QFileDialog.getExistingDirectory(
@@ -378,10 +416,15 @@ class CatalogMainWindow(QMainWindow):
         self._finish_controls()
         if isinstance(result, UpdateSummary):
             coverage = result.coverage
-            if coverage and coverage.earliest_document_date and coverage.last_sync_at:
+            if coverage and coverage.initial_load_completed and coverage.continuous:
                 self.coverage_label.setText(
-                    f"Catálogo disponível desde {coverage.earliest_document_date.strftime('%d/%m/%Y')}; "
-                    f"última atualização em {coverage.last_sync_at.astimezone().strftime('%d/%m/%Y %H:%M')}."
+                    "Carga inicial concluída; filtros usam somente o catálogo local. "
+                    f"Última atualização em {coverage.last_sync_at.astimezone().strftime('%d/%m/%Y %H:%M')}."
+                )
+            elif coverage and coverage.last_sync_at:
+                self.coverage_label.setText(
+                    "Carga inicial parcial; atualize novamente para completar. "
+                    f"Última atualização em {coverage.last_sync_at.astimezone().strftime('%d/%m/%Y %H:%M')}."
                 )
             else:
                 self.coverage_label.setText("Cobertura ainda não pôde ser confirmada.")

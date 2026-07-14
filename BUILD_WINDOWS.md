@@ -34,14 +34,14 @@ O formato é `onedir`: distribua a pasta `FiscalDownloader` inteira. O executáv
 
 O binário não é assinado nesta entrega. Em distribuição corporativa, assine o `.exe` e o instalador com o certificado de assinatura de código da organização e valide o hash do artefato.
 
-## Artefato da validação real
+## Artefato final
 
-Como a primeira versão estava aberta durante a correção orientada pela resposta real, o pacote corrigido foi gerado separadamente em:
+Como as versões acompanhadas permaneceram abertas durante as validações, o pacote final foi gerado separadamente em:
 
 ```text
-dist-validated\FiscalDownloader\FiscalDownloader.exe
+dist-final\FiscalDownloader\FiscalDownloader.exe
 ```
 
-SHA-256: `161F49B51F7E053EA6010CC277B3EC91E9C722E6F4BC86A2A6E9A906B03354C3`.
+SHA-256: `CEDBD3064BDD1A538E352D6E93F44E4B7A9A7D748F400E447F6C8F63A28DE5F2`.
 
-O pacote veio de um checkout limpo do `HEAD` validado, aprovou 126 testes e permaneceu estável no smoke test, sem processos-filhos, navegador ou arquivos Chromium/Playwright.
+O pacote veio de um checkout limpo do `HEAD` validado, aprovou 129 testes e permaneceu estável no smoke test, sem processos-filhos, navegador ou arquivos Chromium/Playwright.

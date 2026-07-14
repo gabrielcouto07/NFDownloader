@@ -6,7 +6,7 @@ Ambiente: Homologação.
 
 ## Execução autorizada
 
-O operador selecionou e verificou o certificado instalado no Windows. Foi executada exatamente uma chamada fiscal ao endpoint de distribuição `/DFe`, sem retry e sem registrar CNPJ completo, chave de acesso ou XML em logs.
+O operador selecionou e verificou o certificado instalado no Windows. Foram executadas duas chamadas controladas ao endpoint de distribuição `/DFe`, sem retry e sem registrar CNPJ completo, chave de acesso ou XML em logs.
 
 Resultado observado:
 
@@ -14,7 +14,8 @@ Resultado observado:
 - um lote salvo na inbox comprimida antes do avanço do cursor;
 - cursor monotônico avançado;
 - 10 itens recebidos: 9 NFS-e e 1 evento;
-- carga inicial ainda não concluída, pois o fim da distribuição não foi alcançado nessa chamada.
+- a segunda chamada retornou `NENHUM_DOCUMENTO_LOCALIZADO` com o código terminal `E2220`;
+- a carga inicial foi marcada como completa e contínua, sem avançar o cursor na resposta vazia.
 
 ## Correção orientada pela resposta real
 
@@ -36,10 +37,18 @@ As 9 notas reais foram exportadas como XML para uma pasta temporária:
 - zero falhas e zero indisponíveis;
 - pasta temporária removida ao final da validação.
 
+Uma única chamada ao serviço oficial DANFSe retornou HTTP 200. O PDF foi validado, armazenado no cache e exportado novamente junto com o XML correspondente, sem acesso externo adicional:
+
+- 1 XML válido;
+- 1 DANFSe/PDF válido;
+- zero falhas e zero indisponíveis.
+
+## Consultas por data
+
+O botão **Consultar e Baixar** foi separado da sincronização. Filtros de datas consultam somente o SQLite local; novas chamadas de distribuição ocorrem exclusivamente pelo botão **Atualizar catálogo**. PDFs ainda ausentes podem ser obtidos individualmente pelo serviço DANFSe durante a exportação solicitada.
+
 ## Ainda pendente
 
-- continuar a carga em Homologação até a resposta sem documentos;
 - comprovar a cobertura do período escolhido pelo usuário;
-- executar uma consulta controlada de PDF oficial, caso o endpoint permaneça disponível;
 - validar um destino UNC real;
 - autorizar separadamente qualquer chamada em Produção.

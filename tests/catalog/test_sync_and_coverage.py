@@ -142,6 +142,25 @@ def test_inbox_recovery_advances_cursor_and_avoids_repeat_call(tmp_path: Path) -
     )) == 1
 
 
+def test_terminal_empty_inbox_recovery_completes_load_without_http(tmp_path: Path) -> None:
+    raw = response([], status="NENHUM_DOCUMENTO_LOCALIZADO")
+    first_transport = QueueTransport([])
+    _, client, _, inbox, _, _, _, _ = components(tmp_path, first_transport)
+    parsed = client.parse_batch_payload(raw, requested_nsu=6, http_status=400)
+    batch = inbox.save_received(CNPJ, "homologacao", parsed)
+    inbox.mark_failed(batch.id, "E2220", "Nenhum documento localizado.")
+    next_transport = QueueTransport([])
+    _, _, _, inbox2, _, coverage, _, sync = components(tmp_path, next_transport)
+
+    result = sync.sync(CNPJ, "homologacao")
+
+    assert result.reached_current_end is True
+    assert result.batches == 1
+    assert next_transport.calls == 0
+    assert inbox2.pending(CNPJ, "homologacao") == ()
+    assert coverage.get(CNPJ, "homologacao").initial_load_completed is True
+
+
 def test_duplicate_payload_and_documents_do_not_duplicate_catalog(tmp_path: Path) -> None:
     raw = response([item(1, xml(number="1", issuer="11222333000144", recipient=CNPJ))])
     transport = QueueTransport([raw, response([], status="NENHUM_DOCUMENTO_LOCALIZADO")])

@@ -93,6 +93,30 @@ def test_parses_empty_lot_without_inventing_next_cursor() -> None:
     assert result.next_nsu == 21
 
 
+def test_e2220_with_no_documents_is_a_normal_terminal_response() -> None:
+    transport = Transport(
+        CertificateHttpResponse(
+            400,
+            {},
+            payload(
+                status="NENHUM_DOCUMENTO_LOCALIZADO",
+                errors=[
+                    {
+                        "Codigo": "E2220",
+                        "Descricao": "Nenhum documento localizado.",
+                    }
+                ],
+            ),
+        )
+    )
+
+    result = client(transport).fetch_batch(21)
+
+    assert result.processing_status == ProcessingStatus.NO_DOCUMENTS
+    assert result.items == ()
+    assert result.next_nsu == 21
+
+
 @pytest.mark.parametrize("status", [401, 403, 496])
 def test_authentication_statuses_are_typed(status: int) -> None:
     with pytest.raises(AdnAuthenticationError):
