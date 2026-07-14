@@ -32,6 +32,7 @@ class BrowserManager:
         self._page: Any | None = None
         self._guard = DedicatedProfileGuard(config.user_data_dir)
         self._closed = True
+        self._window_minimized = False
         self._observed_hosts: set[str] = set()
         self._owner_thread_id = threading.get_ident()
 
@@ -74,6 +75,11 @@ class BrowserManager:
                 "accept_downloads": True,
                 "downloads_path": str(self.config.download_temp_dir),
                 "timeout": self.config.page_timeout_seconds * 1000,
+                "args": [
+                    "--disable-background-timer-throttling",
+                    "--disable-backgrounding-occluded-windows",
+                    "--disable-renderer-backgrounding",
+                ],
             }
             if self.config.browser in {"chrome", "msedge"}:
                 options["channel"] = self.config.browser
@@ -88,6 +94,7 @@ class BrowserManager:
             self._page = self._context.pages[0] if self._context.pages else self._context.new_page()
             self._page.on("framenavigated", self._record_navigation)
             self._closed = False
+            self._window_minimized = False
             logger.info("Navegador visível aberto com perfil local dedicado.")
             return self._page
         except Exception as exc:
@@ -121,6 +128,28 @@ class BrowserManager:
             raise PortalBrowserError("Abra o portal antes de iniciar a inspeção.")
         page.pause()
 
+    def minimize(self) -> bool:
+        """Minimize the dedicated Chromium window while keeping its session alive."""
+        self._assert_owner_thread()
+        if self._window_minimized:
+            return True
+        changed = self._set_window_state("minimized")
+        if changed:
+            self._window_minimized = True
+            logger.info("Navegador minimizado após a autenticação manual.")
+        return changed
+
+    def restore(self) -> bool:
+        """Restore the portal window when the operator must act in it."""
+        self._assert_owner_thread()
+        if not self._window_minimized:
+            return True
+        changed = self._set_window_state("normal")
+        if changed:
+            self._window_minimized = False
+            logger.info("Navegador restaurado para ação manual.")
+        return changed
+
     def clear_session(self) -> None:
         self._assert_owner_thread()
         if self.is_open:
@@ -146,6 +175,7 @@ class BrowserManager:
             finally:
                 self._guard.release()
                 self._closed = True
+                self._window_minimized = False
 
     def _mark_closed(self, *args: Any) -> None:
         self._closed = True
@@ -166,6 +196,36 @@ class BrowserManager:
                 "Navegação pausada em domínio ainda não autorizado: %s",
                 host,
             )
+
+    def _set_window_state(self, state: str) -> bool:
+        page = self.page
+        context = self._context
+        if page is None or context is None:
+            return False
+        session = None
+        try:
+            session = context.new_cdp_session(page)
+            window = session.send("Browser.getWindowForTarget")
+            window_id = window.get("windowId") if isinstance(window, dict) else None
+            if window_id is None:
+                return False
+            session.send(
+                "Browser.setWindowBounds",
+                {"windowId": window_id, "bounds": {"windowState": state}},
+            )
+            return True
+        except Exception as exc:
+            logger.warning(
+                "Não foi possível alterar o estado da janela do navegador (%s).",
+                type(exc).__name__,
+            )
+            return False
+        finally:
+            if session is not None:
+                try:
+                    session.detach()
+                except Exception:
+                    pass
 
     def _assert_owner_thread(self) -> None:
         if threading.get_ident() != self._owner_thread_id:

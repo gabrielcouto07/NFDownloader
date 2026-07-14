@@ -69,6 +69,7 @@ class FakeContext:
         self.pages = [FakePage()]
         self.events: dict[str, object] = {}
         self.closed = False
+        self.cdp = FakeCdpSession()
 
     def set_default_timeout(self, timeout: int) -> None:
         self.default_timeout = timeout
@@ -84,6 +85,10 @@ class FakeContext:
         self.pages.append(page)
         return page
 
+    def new_cdp_session(self, page: FakePage):
+        assert page in self.pages
+        return self.cdp
+
     def close(self) -> None:
         if self.closed:
             return
@@ -93,6 +98,21 @@ class FakeContext:
         callback = self.events.get("close")
         if callable(callback):
             callback()
+
+
+class FakeCdpSession:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, object | None]] = []
+        self.detached = 0
+
+    def send(self, method: str, params: object | None = None):
+        self.calls.append((method, params))
+        if method == "Browser.getWindowForTarget":
+            return {"windowId": 7}
+        return {}
+
+    def detach(self) -> None:
+        self.detached += 1
 
 
 class FakeChromium:
@@ -162,6 +182,29 @@ def test_browser_is_visible_persistent_and_closes_cleanly(tmp_path: Path) -> Non
     browser.close()
     assert runtime.context.closed is True
     assert runtime.stopped is True
+
+
+def test_browser_minimizes_after_login_and_can_be_restored(tmp_path: Path) -> None:
+    runtime = FakeRuntime()
+    browser = BrowserManager(
+        config(tmp_path),
+        playwright_factory=lambda: FakeController(runtime),
+    )
+    browser.open_portal()
+
+    assert browser.minimize() is True
+    assert browser.restore() is True
+
+    bounds = [
+        params
+        for method, params in runtime.context.cdp.calls
+        if method == "Browser.setWindowBounds"
+    ]
+    assert bounds == [
+        {"windowId": 7, "bounds": {"windowState": "minimized"}},
+        {"windowId": 7, "bounds": {"windowState": "normal"}},
+    ]
+    browser.close()
 
 
 def test_login_remains_manual_and_dashboard_requires_structural_evidence(tmp_path: Path) -> None:

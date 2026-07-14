@@ -7,7 +7,13 @@ from PySide6.QtTest import QTest
 from PySide6.QtCore import Qt
 
 from app.desktop.main_window import MainWindow
+from app.domain.enums import FileStatus
 from app.domain.note import PortalNote
+from app.portal.download_service import (
+    BatchDownloadResult,
+    FormatDownloadResult,
+    NoteDownloadResult,
+)
 from app.persistence import LocalDatabase, SettingsRepository
 
 
@@ -31,6 +37,13 @@ class FakePortalController(QObject):
     query_empty = Signal()
     query_failed = Signal(str, str)
     query_cancelled = Signal()
+    download_started = Signal(int)
+    download_status_changed = Signal(str)
+    download_progress = Signal(int, int)
+    download_item_completed = Signal(object)
+    download_completed = Signal(object)
+    download_failed = Signal(str, str)
+    download_cancelled = Signal()
 
     def __init__(self) -> None:
         super().__init__()
@@ -38,6 +51,8 @@ class FakePortalController(QObject):
         self.close_calls = 0
         self.shutdown_calls = 0
         self.query_calls = []
+        self.download_calls = []
+        self.cancel_calls = 0
 
     def open_portal(self) -> None:
         self.open_calls += 1
@@ -55,7 +70,13 @@ class FakePortalController(QObject):
         self.query_calls.append(filters)
 
     def cancel_query(self) -> None:
-        pass
+        self.cancel_calls += 1
+
+    def download_notes(self, selection) -> None:
+        self.download_calls.append(selection)
+
+    def cancel_operation(self) -> None:
+        self.cancel_calls += 1
 
     def shutdown(self) -> None:
         self.shutdown_calls += 1
@@ -192,4 +213,105 @@ def test_empty_query_clears_results(qapp, tmp_path) -> None:
     qapp.processEvents()
     assert window.result_table.rowCount() == 0
     assert "Nenhuma nota" in window.statusBar().currentMessage()
+    window.close()
+
+
+def test_query_shows_cancel_control_and_sends_cancellation(qapp, tmp_path) -> None:
+    window, controller = make_window(tmp_path)
+
+    controller.query_started.emit()
+    qapp.processEvents()
+    assert window.progress_panel.cancel_button.isEnabled() is True
+
+    QTest.mouseClick(window.progress_panel.cancel_button, Qt.MouseButton.LeftButton)
+    assert controller.cancel_calls == 1
+
+    controller.query_cancelled.emit()
+    qapp.processEvents()
+    assert window.progress_panel.cancel_button.isEnabled() is False
+    window.close()
+
+
+def test_human_verification_message_is_non_modal(qapp, tmp_path) -> None:
+    window, controller = make_window(tmp_path)
+
+    controller.user_action_required.emit("Resolva a verificação no navegador.")
+    qapp.processEvents()
+
+    assert "verificação" in window.statusBar().currentMessage()
+    assert window._user_action_message.isModal() is False
+    window._user_action_message.close()
+    window.close()
+
+
+def test_dashboard_sends_selected_notes_and_shows_saved_xml(qapp, tmp_path) -> None:
+    window, controller = make_window(tmp_path)
+    destination = tmp_path / "downloads"
+    destination.mkdir()
+    window.destination_panel.set_path(str(destination))
+    controller.authentication_detected.emit()
+    QTest.mouseClick(window.query_button, Qt.MouseButton.LeftButton)
+    selected = PortalNote(
+        portal_id="fixture-download",
+        row_signature="row-download",
+        note_number="123",
+        source_page=1,
+        row_index=0,
+        xml_available=True,
+    )
+    controller.query_started.emit()
+    controller.query_completed.emit([selected])
+    qapp.processEvents()
+
+    assert window.download_button.isEnabled() is False
+    assert window.result_table.selected_notes() == []
+    window.result_table.selectRow(0)
+    assert window.result_table.selected_notes() == [selected]
+    assert window.download_button.isEnabled() is True
+    QTest.mouseClick(window.download_button, Qt.MouseButton.LeftButton)
+
+    assert len(controller.download_calls) == 1
+    assert controller.download_calls[0].notes == (selected,)
+    saved_path = destination / "saved.xml"
+    saved_path.write_text("fixture", encoding="utf-8")
+    item_result = NoteDownloadResult(
+        selected,
+        xml=FormatDownloadResult(
+            FileStatus.DOWNLOADED,
+            path=saved_path,
+            sha256="fixture-hash",
+        ),
+    )
+    batch = BatchDownloadResult((item_result,))
+    controller.download_started.emit(1)
+    controller.download_item_completed.emit(item_result)
+    controller.download_progress.emit(1, 1)
+    controller.download_completed.emit(batch)
+    qapp.processEvents()
+
+    assert window.result_table.item(0, 7).text() == "Salvo"
+    assert "1 salvos" in window.statusBar().currentMessage()
+    assert window.progress_panel.cancel_button.isEnabled() is False
+    window.close()
+
+
+def test_dashboard_keeps_partial_xml_success_when_pdf_fails(qapp, tmp_path) -> None:
+    window, controller = make_window(tmp_path)
+    selected = PortalNote(portal_id="partial", row_signature="partial-row")
+    controller.query_completed.emit([selected])
+    item_result = NoteDownloadResult(
+        selected,
+        xml=FormatDownloadResult(FileStatus.DOWNLOADED),
+        pdf=FormatDownloadResult(FileStatus.FAILED, error="synthetic"),
+    )
+
+    controller.download_started.emit(1)
+    controller.download_item_completed.emit(item_result)
+    controller.download_completed.emit(BatchDownloadResult((item_result,)))
+    qapp.processEvents()
+
+    assert window.result_table.item(0, 7).text() == "Salvo"
+    assert window.result_table.item(0, 8).text() == "Falhou"
+    assert "1 salvos" in window.statusBar().currentMessage()
+    assert "1 falhas" in window.statusBar().currentMessage()
     window.close()

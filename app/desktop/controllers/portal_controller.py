@@ -12,7 +12,7 @@ from PySide6.QtCore import QObject, QThread, Signal
 
 from app.desktop.crash_reporting import log_worker_exception
 from app.domain.enums import PortalStatus
-from app.domain.operation import QueryFilters
+from app.domain.operation import DownloadSelection, QueryFilters
 from app.portal import BrowserManager, PortalBrowserConfig, PortalStateDetector, SessionManager
 from app.portal.exceptions import PortalError
 from app.portal.models import PortalStateSnapshot
@@ -23,6 +23,7 @@ from app.portal.query_errors import (
     QuerySessionExpired,
 )
 from app.portal.query_service import PortalQueryService
+from app.portal.download_service import PortalBatchDownloadService
 
 
 logger = logging.getLogger(__name__)
@@ -54,6 +55,13 @@ class PortalWorker(QThread):
     query_empty = Signal()
     query_failed = Signal(str, str)
     query_cancelled = Signal()
+    download_started = Signal(int)
+    download_status_changed = Signal(str)
+    download_progress = Signal(int, int)
+    download_item_completed = Signal(object)
+    download_completed = Signal(object)
+    download_failed = Signal(str, str)
+    download_cancelled = Signal()
 
     def __init__(
         self,
@@ -97,8 +105,15 @@ class PortalWorker(QThread):
         self._commands.put(("query", filters))
 
     def cancel_query(self) -> None:
+        self.cancel_operation()
+
+    def download_notes(self, selection: DownloadSelection) -> None:
+        self._query_cancel_event.clear()
+        self._commands.put(("download", selection))
+
+    def cancel_operation(self) -> None:
         self._query_cancel_event.set()
-        self._commands.put(("cancel_query", None))
+        self._commands.put(("cancel_operation", None))
 
     def clear_session(self) -> None:
         self._query_cancel_event.set()
@@ -146,7 +161,11 @@ class PortalWorker(QThread):
                 if not isinstance(payload, QueryFilters):
                     raise TypeError("Filtros de consulta inválidos.")
                 self._query_owned(payload)
-            elif command == "cancel_query":
+            elif command == "download":
+                if not isinstance(payload, DownloadSelection):
+                    raise TypeError("Seleção de download inválida.")
+                self._download_owned(payload)
+            elif command == "cancel_operation":
                 self._query_cancel_event.set()
             elif command == "clear":
                 self._clear_owned()
@@ -215,9 +234,10 @@ class PortalWorker(QThread):
             )
             self._worker_state = "error"
             if isinstance(exc, QuerySessionExpired):
+                self._restore_browser_owned()
                 self.session_expired.emit(str(exc))
             elif isinstance(exc, QueryCaptchaRequired):
-                self.user_action_required.emit(str(exc))
+                self._request_user_action_owned(str(exc))
             self.query_failed.emit(type(exc).__name__, str(exc))
             self.operation_finished.emit("query_failed")
         except BaseException as exc:
@@ -232,6 +252,100 @@ class PortalWorker(QThread):
             self._query_cancel_event.clear()
             if self._worker_state not in {"results_ready", "error"}:
                 self._worker_state = "idle"
+
+    def _download_owned(self, selection: DownloadSelection) -> None:
+        self._assert_owner_thread()
+        if self.browser is None or self.session is None or self.browser.page is None:
+            raise QueryError("Abra o portal e conclua o login antes do download.")
+        selection.validate()
+        self._query_running = True
+        self._worker_state = "downloading"
+        self._query_cancel_event.clear()
+        self.download_started.emit(len(selection.notes))
+        self.download_status_changed.emit("Preparando downloads...")
+        logger.info(
+            "Download solicitado: tipo=%s período=%s..%s notas=%s formato=%s.",
+            selection.filters.direction.value,
+            selection.filters.date_from.isoformat(),
+            selection.filters.date_to.isoformat(),
+            len(selection.notes),
+            selection.filters.file_format.value,
+        )
+        try:
+            service = PortalBatchDownloadService(
+                self.browser.page,
+                self.config,
+                cancelled=self._query_cancel_event.is_set,
+                on_user_action=self._request_user_action_owned,
+            )
+            result = service.download(
+                selection,
+                on_status=self.download_status_changed.emit,
+                on_progress=self.download_progress.emit,
+                on_item=self.download_item_completed.emit,
+            )
+            logger.info(
+                "Download concluído: arquivos=%s novos=%s existentes=%s "
+                "indisponíveis=%s falhas=%s.",
+                len(result.file_results),
+                result.saved,
+                result.existing,
+                result.unavailable,
+                result.failed,
+            )
+            self._worker_state = "results_ready"
+            self.download_completed.emit(result)
+            self.operation_finished.emit("download_completed")
+        except QueryCancelled:
+            logger.info("Download cancelado pelo operador.")
+            self._worker_state = "results_ready"
+            self.download_cancelled.emit()
+            self.operation_finished.emit("download_cancelled")
+        except QueryError as exc:
+            logger.warning(
+                "Download falhou em etapa esperada: %s - %s",
+                type(exc).__name__,
+                str(exc),
+            )
+            self._worker_state = "error"
+            if isinstance(exc, QuerySessionExpired):
+                self._restore_browser_owned()
+                self.session_expired.emit(str(exc))
+            elif isinstance(exc, QueryCaptchaRequired):
+                self._request_user_action_owned(str(exc))
+            self.download_failed.emit(type(exc).__name__, str(exc))
+            self.operation_finished.emit("download_failed")
+        except BaseException as exc:
+            details = log_worker_exception("download_notes", exc)
+            summary = "Falha interna durante o download. A aplicação permanecerá aberta."
+            self.error_occurred.emit(summary, details)
+            self._worker_state = "error"
+            self.download_failed.emit("RuntimeError", summary)
+            self.operation_finished.emit("download_failed")
+        finally:
+            self._query_running = False
+            self._query_cancel_event.clear()
+            if self._worker_state == "results_ready":
+                self._minimize_browser_owned()
+
+    def _request_user_action_owned(self, message: str) -> None:
+        self._restore_browser_owned()
+        self.user_action_required.emit(message)
+        self.message_changed.emit(message)
+
+    def _minimize_browser_owned(self) -> None:
+        if self.browser is None:
+            return
+        minimize = getattr(self.browser, "minimize", None)
+        if callable(minimize):
+            minimize()
+
+    def _restore_browser_owned(self) -> None:
+        if self.browser is None:
+            return
+        restore = getattr(self.browser, "restore", None)
+        if callable(restore):
+            restore()
 
     def _assert_owner_thread(self) -> None:
         current = threading.get_ident()
@@ -388,6 +502,7 @@ class PortalWorker(QThread):
             if not self._authentication_emitted:
                 self._authentication_emitted = True
                 logger.info("Dashboard confirmado.")
+                self._minimize_browser_owned()
                 self.authentication_detected.emit()
                 logger.info("Signal authentication_detected emitido.")
                 self.operation_finished.emit("authenticated_dashboard")
@@ -399,12 +514,14 @@ class PortalWorker(QThread):
         elif status == PortalStatus.CAPTCHA_REQUIRED:
             self._worker_state = "captcha_required"
             if changed:
+                self._restore_browser_owned()
                 message = "Resolva a verificação no navegador; a sessão será reavaliada."
                 self.user_action_required.emit(message)
                 self.message_changed.emit(message)
         elif status == PortalStatus.SESSION_EXPIRED:
             self._worker_state = "error"
             if changed:
+                self._restore_browser_owned()
                 message = "A sessão expirou. Faça o login manual novamente."
                 self.session_expired.emit(message)
                 self.message_changed.emit(message)
@@ -448,6 +565,13 @@ class PortalController(QObject):
     query_empty = Signal()
     query_failed = Signal(str, str)
     query_cancelled = Signal()
+    download_started = Signal(int)
+    download_status_changed = Signal(str)
+    download_progress = Signal(int, int)
+    download_item_completed = Signal(object)
+    download_completed = Signal(object)
+    download_failed = Signal(str, str)
+    download_cancelled = Signal()
 
     def __init__(
         self,
@@ -478,6 +602,13 @@ class PortalController(QObject):
         self.worker.query_empty.connect(self.query_empty)
         self.worker.query_failed.connect(self.query_failed)
         self.worker.query_cancelled.connect(self.query_cancelled)
+        self.worker.download_started.connect(self.download_started)
+        self.worker.download_status_changed.connect(self.download_status_changed)
+        self.worker.download_progress.connect(self.download_progress)
+        self.worker.download_item_completed.connect(self.download_item_completed)
+        self.worker.download_completed.connect(self.download_completed)
+        self.worker.download_failed.connect(self.download_failed)
+        self.worker.download_cancelled.connect(self.download_cancelled)
         self.worker.finished.connect(self._on_thread_finished)
         self.worker.start()
         logger.info("Referência persistente da thread armazenada; thread iniciada.")
@@ -499,6 +630,12 @@ class PortalController(QObject):
 
     def cancel_query(self) -> None:
         self.worker.cancel_query()
+
+    def download_notes(self, selection: DownloadSelection) -> None:
+        self.worker.download_notes(selection)
+
+    def cancel_operation(self) -> None:
+        self.worker.cancel_operation()
 
     def clear_session(self) -> None:
         self.worker.clear_session()

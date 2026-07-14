@@ -55,9 +55,14 @@ def test_dashboard_success_does_not_close_browser(tmp_path: Path) -> None:
     class BrowserStillOpen:
         is_open = True
         close_calls = 0
+        minimize_calls = 0
 
         def close(self) -> None:
             self.close_calls += 1
+
+        def minimize(self) -> bool:
+            self.minimize_calls += 1
+            return True
 
     browser = BrowserStillOpen()
     worker.browser = browser  # type: ignore[assignment]
@@ -65,6 +70,7 @@ def test_dashboard_success_does_not_close_browser(tmp_path: Path) -> None:
 
     assert browser.close_calls == 0
     assert browser.is_open is True
+    assert browser.minimize_calls == 1
 
 
 def test_detector_exception_emits_error_without_ending_worker(tmp_path: Path) -> None:
@@ -148,6 +154,13 @@ class SlowWorker(QThread):
     query_empty = Signal()
     query_failed = Signal(str, str)
     query_cancelled = Signal()
+    download_started = Signal(int)
+    download_status_changed = Signal(str)
+    download_progress = Signal(int, int)
+    download_item_completed = Signal(object)
+    download_completed = Signal(object)
+    download_failed = Signal(str, str)
+    download_cancelled = Signal()
 
     def __init__(self):
         super().__init__()
@@ -172,7 +185,13 @@ class SlowWorker(QThread):
         self.commands.put("query")
 
     def cancel_query(self) -> None:
-        self.commands.put("cancel_query")
+        self.cancel_operation()
+
+    def download_notes(self, selection) -> None:
+        self.commands.put("download")
+
+    def cancel_operation(self) -> None:
+        self.commands.put("cancel_operation")
 
     def shutdown_runtime(self) -> None:
         self.commands.put("shutdown")

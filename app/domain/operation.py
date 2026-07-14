@@ -7,6 +7,7 @@ from datetime import date
 from pathlib import Path
 
 from app.domain.enums import DownloadFormat, NoteDirection
+from app.domain.note import PortalNote
 
 
 MAX_PERIOD_DAYS = 30
@@ -38,3 +39,21 @@ class DestinationOptions:
     create_format_folders: bool = True
     create_period_folder: bool = True
     separate_directions: bool = True
+
+
+@dataclass(frozen=True)
+class DownloadSelection:
+    """Notes chosen in the dashboard together with their original query."""
+
+    filters: QueryFilters
+    notes: tuple[PortalNote, ...]
+    destination: DestinationOptions
+
+    def validate(self) -> None:
+        self.filters.validate()
+        if not self.notes:
+            raise ValueError("Selecione ao menos uma nota para baixar.")
+        if any(not isinstance(note, PortalNote) for note in self.notes):
+            raise ValueError("A seleção contém uma nota inválida.")
+        if not str(self.destination.root).strip():
+            raise ValueError("Escolha uma pasta de destino.")

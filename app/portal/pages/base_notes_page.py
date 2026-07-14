@@ -172,7 +172,10 @@ _TABLE_ROWS_SCRIPT = r"""
           attributes: readAttributes(action)
         })),
         xml_available: actionTexts.includes('Download XML'),
-        pdf_available: actionTexts.includes('Download PDF')
+        pdf_available: actionTexts.some((text) => {
+          const normalized = text.toLocaleLowerCase('pt-BR');
+          return normalized.includes('pdf') || normalized.includes('danfse');
+        })
       };
     })
   };
@@ -442,16 +445,33 @@ class BaseNotesPage:
             )
             if on_progress:
                 on_progress(page_number, len(notes))
-            next_link = self._next_control()
-            if next_link is None or self._is_disabled(next_link):
+            pending_state = self.advance_to_next_page(state)
+            if pending_state is None:
                 break
-            before = state.signature or signature
-            next_link.click()
-            pending_state = self._wait_page_change(before)
             page_number += 1
         else:
             raise QueryTimeout("O limite seguro de páginas foi atingido.")
         return tuple(notes)
+
+    def advance_to_next_page(
+        self,
+        current_state: ResultTableState | None = None,
+    ) -> ResultTableState | None:
+        """Advance once and return the already-stabilized next-page state."""
+        self._check_cancelled()
+        next_link = self._next_control()
+        if next_link is None or self._is_disabled(next_link):
+            return None
+        state = current_state or self.wait_for_results_stable()
+        before = state.signature
+        if not before:
+            before = tuple(
+                note.row_signature or self._note_identity(note)
+                for note in self._read_rows(1)
+            )
+        next_link.click()
+        changed = self._wait_page_change(before)
+        return changed or self.wait_for_results_stable()
 
     def _menu_link(self) -> Any:
         # The real portal renders a hidden mobile span with the same label.
@@ -748,7 +768,9 @@ class BaseNotesPage:
         note_number = normalize_text(number_text) or identity[3]
         row_signature = self._row_signature(row, cells=cells)
         xml_available = self._row_has_text(row, "Download XML")
-        pdf_available = self._row_has_text(row, "Download PDF")
+        pdf_available = self._row_has_text(row, "Download PDF") or self._row_has_text(
+            row, "DANFSe"
+        )
         return PortalNote(
             portal_id=identity[0],
             portal_key=identity[1],

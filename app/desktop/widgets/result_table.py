@@ -6,6 +6,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QTableWidget, QTableWidgetItem
 
 from app.domain.note import PortalNote
+from app.domain.enums import FileStatus
+from app.portal.download_service import NoteDownloadResult
 
 
 class ResultTable(QTableWidget):
@@ -26,7 +28,7 @@ class ResultTable(QTableWidget):
         self.setHorizontalHeaderLabels(self.HEADERS)
         self.setAlternatingRowColors(True)
         self.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self.setSelectionMode(QTableWidget.SelectionMode.ExtendedSelection)
         self._notes: list[PortalNote] = []
 
     def set_notes(self, notes: list[PortalNote] | tuple[PortalNote, ...]) -> None:
@@ -61,6 +63,27 @@ class ResultTable(QTableWidget):
         row = selected[0].row()
         return self._notes[row] if 0 <= row < len(self._notes) else None
 
+    def selected_notes(self) -> list[PortalNote]:
+        rows = sorted(index.row() for index in self.selectionModel().selectedRows())
+        return [self._notes[row] for row in rows if 0 <= row < len(self._notes)]
+
+    def update_download_result(self, result: NoteDownloadResult) -> None:
+        try:
+            row = self._notes.index(result.note)
+        except ValueError:
+            return
+        for column, file_result in ((7, result.xml), (8, result.pdf)):
+            if file_result is None:
+                continue
+            item = self.item(row, column) or QTableWidgetItem()
+            item.setText(self._format_file_status(file_result.status))
+            item.setData(Qt.ItemDataRole.UserRole, result.note)
+            if file_result.path is not None:
+                item.setToolTip(str(file_result.path))
+            elif file_result.error:
+                item.setToolTip(file_result.error)
+            self.setItem(row, column, item)
+
     def select_all_rows(self) -> None:
         self.selectAll()
 
@@ -75,6 +98,18 @@ class ResultTable(QTableWidget):
     @staticmethod
     def _format_decimal(value: Decimal | None) -> str:
         return f"R$ {value:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".") if value is not None else "—"
+
+    @staticmethod
+    def _format_file_status(status: FileStatus) -> str:
+        return {
+            FileStatus.PENDING: "Pendente",
+            FileStatus.DOWNLOADED: "Salvo",
+            FileStatus.ALREADY_EXISTS: "Já existia",
+            FileStatus.UNAVAILABLE: "Indisponível",
+            FileStatus.INVALID: "Inválido",
+            FileStatus.FAILED: "Falhou",
+            FileStatus.CANCELLED: "Cancelado",
+        }[status]
 
     @staticmethod
     def _format_available(value: bool | None) -> str:

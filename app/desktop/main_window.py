@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -23,6 +24,7 @@ from app.desktop.widgets.progress_panel import ProgressPanel
 from app.desktop.widgets.result_table import ResultTable
 from app.domain.enums import PortalStatus
 from app.domain.note import PortalNote
+from app.domain.operation import DestinationOptions, DownloadSelection
 from app.downloads.destination import validate_writable_destination
 from app.persistence.repositories import SettingsRepository
 
@@ -52,6 +54,8 @@ class MainWindow(QMainWindow):
         self.query_button.setToolTip(
             "Disponível quando o Dashboard autenticado for reconhecido."
         )
+        self.download_button = QPushButton("Baixar selecionadas")
+        self.download_button.setEnabled(False)
         self.select_all_button = QPushButton("Selecionar todas")
         self.clear_selection_button = QPushButton("Limpar seleção")
         self.select_all_button.setEnabled(False)
@@ -60,6 +64,7 @@ class MainWindow(QMainWindow):
 
         action_row = QHBoxLayout()
         action_row.addWidget(self.query_button)
+        action_row.addWidget(self.download_button)
         action_row.addStretch(1)
         action_row.addWidget(self.result_count)
         action_row.addWidget(self.select_all_button)
@@ -75,6 +80,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.result_table, 1)
         layout.addWidget(self.progress_panel)
         self.setCentralWidget(content)
+        self._last_query_filters = None
         self.statusBar().showMessage("Abra o portal para começar.")
         self._apply_style()
         self._connect_signals()
@@ -96,9 +102,12 @@ class MainWindow(QMainWindow):
         self.portal_controller.authentication_detected.connect(self._on_authenticated)
         self.portal_controller.authentication_failed.connect(self._on_authentication_failed)
         self.portal_controller.session_expired.connect(self._on_session_expired)
+        self.portal_controller.user_action_required.connect(self._on_user_action_required)
         self.query_button.clicked.connect(self._on_query_requested)
+        self.download_button.clicked.connect(self._on_download_requested)
         self.select_all_button.clicked.connect(self.result_table.select_all_rows)
         self.clear_selection_button.clicked.connect(self.result_table.clearSelection)
+        self.result_table.itemSelectionChanged.connect(self._update_download_button)
         self.portal_controller.query_started.connect(self._on_query_started)
         self.portal_controller.query_status_changed.connect(self._on_query_status)
         self.portal_controller.query_progress.connect(self._on_query_progress)
@@ -106,6 +115,18 @@ class MainWindow(QMainWindow):
         self.portal_controller.query_empty.connect(self._on_query_empty)
         self.portal_controller.query_failed.connect(self._on_query_failed)
         self.portal_controller.query_cancelled.connect(self._on_query_cancelled)
+        self.portal_controller.download_started.connect(self._on_download_started)
+        self.portal_controller.download_status_changed.connect(self._on_download_status)
+        self.portal_controller.download_progress.connect(self._on_download_progress)
+        self.portal_controller.download_item_completed.connect(
+            self._on_download_item_completed
+        )
+        self.portal_controller.download_completed.connect(self._on_download_completed)
+        self.portal_controller.download_failed.connect(self._on_download_failed)
+        self.portal_controller.download_cancelled.connect(self._on_download_cancelled)
+        self.progress_panel.cancel_requested.connect(
+            self.portal_controller.cancel_operation
+        )
 
     def _open_portal(self) -> None:
         logger.info("Clique Abrir Portal recebido pela MainWindow.")
@@ -144,6 +165,7 @@ class MainWindow(QMainWindow):
             self.connection_panel.set_browser_open(False)
             self.filter_panel.set_controls_enabled(False)
             self.query_button.setEnabled(False)
+            self.download_button.setEnabled(False)
         else:
             self.connection_panel.set_browser_open(True)
 
@@ -160,11 +182,13 @@ class MainWindow(QMainWindow):
     def _on_authentication_failed(self, message: str) -> None:
         self.filter_panel.set_controls_enabled(False)
         self.query_button.setEnabled(False)
+        self.download_button.setEnabled(False)
         self.statusBar().showMessage(message)
 
     def _on_session_expired(self, message: str) -> None:
         self.filter_panel.set_controls_enabled(False)
         self.query_button.setEnabled(False)
+        self.download_button.setEnabled(False)
         self.statusBar().showMessage(message)
 
     def _on_query_requested(self) -> None:
@@ -179,16 +203,49 @@ class MainWindow(QMainWindow):
             filters.date_from.isoformat(),
             filters.date_to.isoformat(),
         )
+        self._last_query_filters = filters
         self.portal_controller.query_notes(filters)
+
+    def _on_download_requested(self) -> None:
+        notes = self.result_table.selected_notes()
+        if not notes:
+            QMessageBox.warning(
+                self,
+                "Nenhuma nota selecionada",
+                "Selecione ao menos uma nota na tabela.",
+            )
+            return
+        if self._last_query_filters is None:
+            QMessageBox.warning(
+                self,
+                "Consulta necessária",
+                "Consulte as notas novamente antes de baixar.",
+            )
+            return
+        validation = validate_writable_destination(self.destination_panel.path())
+        if not validation.valid or validation.path is None:
+            QMessageBox.warning(self, "Pasta indisponível", validation.message)
+            return
+        selection = DownloadSelection(
+            filters=self._last_query_filters,
+            notes=tuple(notes),
+            destination=DestinationOptions(Path(validation.path)),
+        )
+        self.portal_controller.download_notes(selection)
+
+    def _update_download_button(self) -> None:
+        self.download_button.setEnabled(bool(self.result_table.selected_notes()))
 
     def _on_query_started(self) -> None:
         self.filter_panel.set_controls_enabled(False)
         self.destination_panel.setEnabled(False)
         self.query_button.setEnabled(False)
+        self.download_button.setEnabled(False)
         self.select_all_button.setEnabled(False)
         self.clear_selection_button.setEnabled(False)
         self.progress_panel.current_note.setText("Consultando notas...")
         self.progress_panel.progress.setRange(0, 0)
+        self.progress_panel.set_operation_active(True)
         self.statusBar().showMessage("Consultando notas...")
 
     def _on_query_status(self, message: str) -> None:
@@ -204,8 +261,25 @@ class MainWindow(QMainWindow):
         self.filter_panel.set_controls_enabled(True)
         self.destination_panel.setEnabled(True)
         self.query_button.setEnabled(True)
+        self.download_button.setEnabled(bool(self.result_table.selected_notes()))
         self.progress_panel.progress.setRange(0, 100)
         self.progress_panel.progress.setValue(100)
+        self.progress_panel.set_operation_active(False)
+
+    def _on_user_action_required(self, message: str) -> None:
+        self.progress_panel.current_note.setText(message)
+        self.statusBar().showMessage(message)
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setWindowTitle("Ação necessária no navegador")
+        box.setText(message)
+        box.setInformativeText(
+            "O aplicativo permanecerá aberto e retomará quando o portal liberar a operação."
+        )
+        box.setStandardButtons(QMessageBox.StandardButton.Ok)
+        box.setModal(False)
+        box.show()
+        self._user_action_message = box
 
     def _on_query_completed(self, notes: object) -> None:
         note_list = [note for note in (notes or []) if isinstance(note, PortalNote)]
@@ -213,6 +287,7 @@ class MainWindow(QMainWindow):
         self.result_count.setText(f"{len(note_list)} notas encontradas")
         self.select_all_button.setEnabled(bool(note_list))
         self.clear_selection_button.setEnabled(bool(note_list))
+        self.download_button.setEnabled(False)
         self._finish_query_controls()
         self.progress_panel.current_note.setText("Consulta concluída.")
         self.statusBar().showMessage(f"{len(note_list)} notas encontradas.")
@@ -222,6 +297,7 @@ class MainWindow(QMainWindow):
         self.result_count.setText("0 notas encontradas")
         self.select_all_button.setEnabled(False)
         self.clear_selection_button.setEnabled(False)
+        self.download_button.setEnabled(False)
         self._finish_query_controls()
         self.progress_panel.current_note.setText("Nenhuma nota encontrada.")
         self.statusBar().showMessage("Nenhuma nota encontrada no período informado.")
@@ -251,6 +327,73 @@ class MainWindow(QMainWindow):
         self._finish_query_controls()
         self.progress_panel.current_note.setText("Consulta cancelada.")
         self.statusBar().showMessage("Consulta cancelada pelo operador.")
+
+    def _on_download_started(self, total: int) -> None:
+        self.filter_panel.set_controls_enabled(False)
+        self.destination_panel.setEnabled(False)
+        self.query_button.setEnabled(False)
+        self.download_button.setEnabled(False)
+        self.select_all_button.setEnabled(False)
+        self.clear_selection_button.setEnabled(False)
+        self.progress_panel.progress.setRange(0, max(1, total))
+        self.progress_panel.progress.setValue(0)
+        self.progress_panel.current_note.setText("Preparando downloads...")
+        self.progress_panel.set_operation_active(True)
+        self.statusBar().showMessage("Preparando downloads...")
+
+    def _on_download_status(self, message: str) -> None:
+        self.progress_panel.current_note.setText(message)
+        self.statusBar().showMessage(message)
+
+    def _on_download_progress(self, current: int, total: int) -> None:
+        self.progress_panel.progress.setRange(0, max(1, total))
+        self.progress_panel.progress.setValue(current)
+        self.progress_panel.current_note.setText(
+            f"{current} de {total} notas processadas."
+        )
+
+    def _on_download_item_completed(self, result: object) -> None:
+        from app.portal.download_service import NoteDownloadResult
+
+        if isinstance(result, NoteDownloadResult):
+            self.result_table.update_download_result(result)
+
+    def _finish_download_controls(self) -> None:
+        has_notes = self.result_table.rowCount() > 0
+        self.filter_panel.set_controls_enabled(True)
+        self.destination_panel.setEnabled(True)
+        self.query_button.setEnabled(True)
+        self.download_button.setEnabled(bool(self.result_table.selected_notes()))
+        self.select_all_button.setEnabled(has_notes)
+        self.clear_selection_button.setEnabled(has_notes)
+        self.progress_panel.set_operation_active(False)
+
+    def _on_download_completed(self, result: object) -> None:
+        self._finish_download_controls()
+        saved = int(getattr(result, "saved", 0))
+        existing = int(getattr(result, "existing", 0))
+        unavailable = int(getattr(result, "unavailable", 0))
+        failed = int(getattr(result, "failed", 0))
+        message = (
+            f"Download concluído: {saved} salvos, {existing} já existentes, "
+            f"{unavailable} indisponíveis e {failed} falhas."
+        )
+        self.progress_panel.current_note.setText(message)
+        self.statusBar().showMessage(message)
+
+    def _on_download_failed(self, error_type: str, message: str) -> None:
+        self._finish_download_controls()
+        self.progress_panel.current_note.setText("Download não concluído.")
+        self.statusBar().showMessage(message)
+        if "SessionExpired" in error_type:
+            self._on_session_expired(message)
+        elif "Captcha" not in error_type:
+            QMessageBox.warning(self, "Download não concluído", message)
+
+    def _on_download_cancelled(self) -> None:
+        self._finish_download_controls()
+        self.progress_panel.current_note.setText("Download cancelado.")
+        self.statusBar().showMessage("Download cancelado pelo operador.")
 
     def _confirm_clear_session(self) -> None:
         response = QMessageBox.warning(
