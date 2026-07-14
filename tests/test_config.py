@@ -3,28 +3,12 @@ from pathlib import Path
 from app.config import OFFICIAL_PORTAL_LOGIN_URL, Settings
 
 
-EXPECTED_PORTAL_KEYS = {
-    "PORTAL_AUTOMATION_ENABLED",
-    "PORTAL_BASE_URL",
-    "PORTAL_ALLOWED_HOSTS",
-    "PORTAL_BROWSER",
-    "PORTAL_HEADLESS",
-    "PORTAL_REQUIRE_MANUAL_LOGIN",
-    "PORTAL_USER_DATA_DIR",
-    "PORTAL_DOWNLOAD_TEMP_DIR",
-    "PORTAL_DIAGNOSTICS_DIR",
-    "PORTAL_PAGE_TIMEOUT_SECONDS",
-    "PORTAL_AUTH_TIMEOUT_SECONDS",
-    "PORTAL_AUTH_POLL_INTERVAL_MS",
-    "PORTAL_RESULTS_STABLE_READS",
-    "PORTAL_RESULTS_POLL_INTERVAL_MS",
-    "PORTAL_MAX_PAGES",
-    "PORTAL_MAX_NOTES",
-    "PORTAL_DOWNLOAD_TIMEOUT_SECONDS",
-    "PORTAL_ACTION_DELAY_MS",
-    "PORTAL_MAX_DOWNLOAD_RETRIES",
-    "PORTAL_MAX_PERIOD_DAYS",
-    "PORTAL_KEEP_BROWSER_OPEN",
+EXPECTED_ADN_KEYS = {
+    "ADN_ENVIRONMENT",
+    "ADN_TIMEOUT_SECONDS",
+    "ADN_RATE_LIMIT_DEFAULT_SECONDS",
+    "ADN_MAX_BATCHES_PER_UPDATE",
+    "DESKTOP_UPDATE_ON_OPEN",
 }
 
 
@@ -60,10 +44,9 @@ def test_env_example_has_unique_supported_keys_and_no_legacy_secret() -> None:
     ]
     source = "\n".join(lines).upper()
 
-    assert EXPECTED_PORTAL_KEYS.issubset(keys)
+    assert EXPECTED_ADN_KEYS.issubset(keys)
     assert len(keys) == len(set(keys))
-    assert "PORTAL_ALLOWED_DOMAINS" not in keys
+    assert not any(key.startswith("PORTAL_") for key in keys)
     assert "CERT_FILE" not in source
     assert "CERT_PASSWORD" not in source
-    assert "NFSE_API" not in source
-    assert "NEXT_NSU" not in source
+    assert "COMPANY_CNPJ" not in source

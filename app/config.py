@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -11,12 +12,26 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 OFFICIAL_PORTAL_LOGIN_URL = "https://www.nfse.gov.br/EmissorNacional/Login"
 
 
+def _application_data_root() -> Path:
+    base = os.getenv("LOCALAPPDATA") or os.getenv("APPDATA")
+    if base:
+        return Path(base) / "FiscalDownloader"
+    return PROJECT_ROOT / "data"
+
+
 class Settings(BaseSettings):
     """Non-sensitive desktop and browser settings."""
 
     app_name: str = "Fiscal Downloader"
     timezone: str = "America/Sao_Paulo"
     log_level: str = "INFO"
+
+    adn_environment: str = "homologacao"
+    adn_timeout_seconds: int = 30
+    adn_rate_limit_default_seconds: int = 900
+    adn_max_batches_per_update: int = 1000
+    catalog_root: str = str(_application_data_root() / "catalog")
+    desktop_update_on_open: bool = False
 
     portal_automation_enabled: bool = True
     portal_base_url: str = OFFICIAL_PORTAL_LOGIN_URL
@@ -40,7 +55,7 @@ class Settings(BaseSettings):
     portal_require_manual_login: bool = True
     portal_keep_browser_open: bool = True
 
-    desktop_database_path: str = "./data/fiscal_downloader.db"
+    desktop_database_path: str = str(_application_data_root() / "fiscal_downloader.db")
     desktop_remember_last_destination: bool = True
 
     model_config = SettingsConfigDict(
@@ -68,8 +83,11 @@ class Settings(BaseSettings):
     def get_desktop_database_path(self) -> Path:
         return self.resolve_path(self.desktop_database_path)
 
+    def get_catalog_root(self) -> Path:
+        return self.resolve_path(self.catalog_root)
+
     def get_application_lock_path(self) -> Path:
-        return (PROJECT_ROOT / "data" / "fiscal_downloader.lock").resolve()
+        return (self.get_desktop_database_path().parent / "fiscal_downloader.lock").resolve()
 
     def prepare_local_directories(self) -> None:
         """Create only local technical directories, never a destination folder."""
@@ -77,6 +95,7 @@ class Settings(BaseSettings):
         self.get_portal_download_temp_dir().mkdir(parents=True, exist_ok=True)
         self.get_portal_diagnostics_dir().mkdir(parents=True, exist_ok=True)
         self.get_desktop_database_path().parent.mkdir(parents=True, exist_ok=True)
+        self.get_catalog_root().mkdir(parents=True, exist_ok=True)
 
 
 settings = Settings()
