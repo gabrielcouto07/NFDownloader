@@ -37,9 +37,16 @@ def build_note_base_name(
     note_number: str | None,
     issuer_cnpj: str | None,
     cancelled: bool = False,
+    fallback_identity: str | None = None,
 ) -> str:
     date_part = issue_date.isoformat() if issue_date else "SEM-DATA"
-    number_part = sanitize_component(note_number or "SEM-NUMERO", max_length=50)
+    if note_number:
+        number_part = sanitize_component(note_number, max_length=50)
+    else:
+        digest = hashlib.sha256(
+            str(fallback_identity or "SEM-NUMERO").encode("utf-8")
+        ).hexdigest()[:8]
+        number_part = f"SEM-NUMERO-{digest}"
     cnpj_part = sanitize_component(issuer_cnpj or "SEM-CNPJ", max_length=30)
     prefix = "NFSE-CANCELADA" if cancelled else "NFSE"
     return sanitize_component(

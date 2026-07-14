@@ -5,6 +5,8 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
+from app.persistence.migrations import apply_migrations
+
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS operations (
@@ -44,16 +46,34 @@ CREATE TABLE IF NOT EXISTS settings (
 """
 
 
+class ClosingConnection(sqlite3.Connection):
+    """Commit/rollback like sqlite3.Connection and also release Windows handles."""
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        try:
+            return super().__exit__(exc_type, exc_value, traceback)
+        finally:
+            self.close()
+
+
 class LocalDatabase:
     def __init__(self, path: Path):
         self.path = path
 
     def connect(self) -> sqlite3.Connection:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        connection = sqlite3.connect(self.path)
+        connection = sqlite3.connect(
+            self.path,
+            timeout=30,
+            factory=ClosingConnection,
+        )
+        connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys=ON")
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("PRAGMA busy_timeout=30000")
         return connection
 
     def initialize(self) -> None:
         with self.connect() as connection:
             connection.executescript(SCHEMA)
+            apply_migrations(connection)

@@ -28,3 +28,21 @@ def test_cancelled_name_is_explicit_and_length_is_bounded() -> None:
     assert base.startswith("NFSE-CANCELADA-")
     assert len(base) <= 180
     assert sanitize_component("CON") == "_CON"
+
+
+def test_missing_number_uses_stable_short_hash() -> None:
+    first = build_note_base_name(
+        issue_date=date(2026, 7, 13),
+        note_number=None,
+        issuer_cnpj=None,
+        fallback_identity="portal-row-one",
+    )
+    second = build_note_base_name(
+        issue_date=date(2026, 7, 13),
+        note_number=None,
+        issuer_cnpj=None,
+        fallback_identity="portal-row-two",
+    )
+
+    assert "SEM-NUMERO-" in first
+    assert first != second
