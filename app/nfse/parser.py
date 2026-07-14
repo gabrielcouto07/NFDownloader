@@ -23,6 +23,7 @@ class NfseXmlParser:
         "compnfse",
         "nfses",
         "procnfse",
+        "evento",
         "eventonfse",
         "proceventonfse",
         "pedregenvt",

@@ -200,6 +200,40 @@ def test_invalid_and_unsupported_items_do_not_lose_valid_item(tmp_path: Path) ->
     assert {"cataloged", "failed", "unsupported"}.issubset(statuses)
 
 
+def test_event_is_applied_after_base_document_even_when_listed_first(tmp_path: Path) -> None:
+    event_xml = b"""<evento versao="1.00"><infEvento Id="EVT1">
+      <pedRegEvento><infPedReg><chNFSe>KEY1</chNFSe>
+      <e101101><xDesc>Cancelamento</xDesc></e101101>
+      </infPedReg></pedRegEvento></infEvento></evento>"""
+    event = item(2, event_xml, kind="EVENTO")
+    event["TipoEvento"] = "CANCELAMENTO"
+    raw = response([
+        event,
+        item(1, xml(number="1", issuer="11222333000144", recipient=CNPJ)),
+    ])
+    transport = QueueTransport([raw, response([], status="NENHUM_DOCUMENTO_LOCALIZADO")])
+    db, _, _, _, documents, _, _, sync = components(tmp_path, transport)
+
+    result = sync.sync(CNPJ, "homologacao")
+    received = documents.query_by_period(
+        company_cnpj=CNPJ,
+        environment="homologacao",
+        direction=DocumentDirection.RECEIVED,
+        date_from=date(2026, 7, 13),
+        date_to=date(2026, 7, 13),
+        include_cancelled=True,
+    )
+
+    assert result.failed == 0
+    assert len(received) == 1
+    assert received[0].is_cancelled is True
+    with db.connect() as connection:
+        event_status = connection.execute(
+            "SELECT status FROM adn_inbox_item WHERE document_type='EVENTO'"
+        ).fetchone()[0]
+    assert event_status == "event_applied"
+
+
 def test_unknown_and_partial_coverage_never_claim_false_zero(tmp_path: Path) -> None:
     _, _, _, _, _, coverage, _, _ = components(tmp_path, QueueTransport([]))
     unknown = coverage.assess(CNPJ, "homologacao", date(2020, 1, 1), date(2020, 1, 2))

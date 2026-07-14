@@ -4,7 +4,7 @@ Data: 14/07/2026
 
 ## Automatizado/concluído
 
-- [x] 124 testes aprovados em checkout limpo.
+- [x] 126 testes aprovados em checkout limpo.
 - [x] `pip check` sem dependências quebradas.
 - [x] certificado Windows listado e validado sem exportar chave.
 - [x] Swagger protegido acessado por WinHTTP/Schannel, HTTP 200.
@@ -18,18 +18,18 @@ Data: 14/07/2026
 - [x] PDF válido, HTML rejeitado e ausência sem perda do XML.
 - [x] exportação XML/PDF, colisão, existente, cancelada e atomicidade.
 - [x] desktop sem botões de portal, responsivo e cancelável.
-- [x] `dist/FiscalDownloader/FiscalDownloader.exe` gerado.
+- [x] `dist-validated/FiscalDownloader/FiscalDownloader.exe` gerado de checkout limpo.
 - [x] smoke do executável sem Chromium/processo de navegador.
 
 ## Acompanhado — obrigatório antes de produção
 
-- [ ] operador verifica o certificado correto na UI.
-- [ ] uma única chamada `/DFe` em Homologação, sem retry.
-- [ ] resposta real persistida na inbox e cursor confirmado.
+- [x] operador verifica o certificado correto na UI.
+- [x] uma única chamada `/DFe` em Homologação, sem retry.
+- [x] resposta real persistida na inbox e cursor confirmado.
 - [ ] reinício após inbox real sem repetição da chamada.
-- [ ] XML real parseado e classificação conferida.
+- [x] XML real parseado e classificação conferida.
 - [ ] período conhecido comparado com os XMLs catalogados.
-- [ ] exportação XML real para pasta temporária.
+- [x] exportação XML real para pasta temporária.
 - [ ] PDF real registrado como disponível ou indisponível.
 - [ ] execução repetida sem lote/arquivo duplicado.
 - [ ] pasta UNC real validada.

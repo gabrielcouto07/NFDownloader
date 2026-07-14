@@ -64,6 +64,19 @@ def test_cancel_event_is_detected() -> None:
     assert parsed.situation == "CANCELADA"
 
 
+def test_parses_official_evento_envelope_received_from_adn() -> None:
+    event = b"""<evento versao="1.00"><infEvento Id="EVT1">
+      <pedRegEvento><infPedReg><chNFSe>KEY1</chNFSe>
+      <e101101><xDesc>Cancelamento</xDesc></e101101>
+      </infPedReg></pedRegEvento></infEvento></evento>"""
+
+    parsed = NfseXmlParser().parse(event, event_type="CANCELAMENTO")
+
+    assert parsed.access_key == "KEY1"
+    assert parsed.is_cancelled is True
+    assert parsed.situation == "CANCELADA"
+
+
 @pytest.mark.parametrize("content", [b"<html>login</html>", b"<root/>", b"<NFSe>"])
 def test_rejects_html_unknown_and_invalid_xml(content: bytes) -> None:
     with pytest.raises(NfseXmlError):

@@ -10,8 +10,10 @@ __pycache__/
 *.so
 .Python
 build/
+build-validated/
 develop-eggs/
 dist/
+dist-validated/
 /downloads/
 eggs/
 .eggs/

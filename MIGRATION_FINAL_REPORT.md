@@ -19,19 +19,21 @@ A solução atual usa o identificador sequencial somente para consumir o próxim
 ## Validações
 
 - baseline: 107 aprovados e 1 falha por `.env.example` removido;
-- checkout limpo do `HEAD`: 124 aprovados;
-- worktree atual, incluindo testes locais preexistentes preservados: 145 aprovados;
+- checkout limpo do `HEAD`: 126 aprovados;
+- worktree atual, incluindo testes locais preexistentes preservados: 147 aprovados;
 - dependências: íntegras;
 - certificado: um candidato vigente, com chave privada e cadeia válida;
 - Swagger Homologação: HTTP 200 por certificado Windows;
-- build: 254 arquivos, 152.213.918 bytes;
-- executável: 5.627.026 bytes;
-- SHA-256 do executável: `8B82100B88DBD3C1B2677C99B90C930B181B3CF2F6D9020628269ECA74ED05BF`;
+- build corrigido: 254 arquivos, 152.209.073 bytes;
+- executável corrigido: 5.622.181 bytes;
+- SHA-256 do executável corrigido: `161F49B51F7E053EA6010CC277B3EC91E9C722E6F4BC86A2A6E9A906B03354C3`;
 - smoke: processo estável, zero processos-filhos e nenhum artefato Chromium/Playwright.
 
-## Validações reais ainda abertas
+## Validação fiscal real
 
-Nenhuma chamada fiscal `/DFe` foi disparada automaticamente. Consequentemente, carga inicial real, cobertura obtida, XML real e PDF real permanecem “não testados” até o operador confirmar o certificado na interface. Essa restrição evita consumir o cursor ou autenticar externamente sem a ação objetiva solicitada no plano.
+Após confirmação objetiva do operador, foi executada exatamente uma chamada `/DFe` em Homologação. A resposta HTTP 200 foi persistida antes do cursor e trouxe 9 NFS-e e 1 evento. O evento real revelou a raiz XML `evento`; o parser foi corrigido e a inbox foi reprocessada sem nova chamada HTTP, terminando com 9 notas catalogadas, 1 cancelamento aplicado e zero falhas.
+
+Uma exportação temporária confirmou 9 XMLs reais válidos, sem falhas. A carga inicial ainda não chegou ao fim da distribuição, portanto a cobertura do período continua parcial. PDF real e UNC continuam pendentes.
 
 ## PDF
 
@@ -44,7 +46,7 @@ As tabelas existentes de operações, itens e preferências foram preservadas. A
 ## Limitações e riscos
 
 - regra oficial de retenção/inatividade não publicada;
-- comportamento real do primeiro lote ainda não observado;
+- carga inicial real ainda não concluída até o fim da distribuição;
 - descontinuação iminente do DANFSe;
 - A3 pode exigir middleware/PIN;
 - UNC, assinatura de código e proteção corporativa exigem validação no ambiente fiscal.

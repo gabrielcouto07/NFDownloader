@@ -81,7 +81,16 @@ class BatchProcessor:
     ) -> ProcessingSummary:
         self.inbox.mark_processing(batch.id)
         read = cataloged = unsupported = failed = 0
-        for item in response.items:
+        # Apply events after their base documents. The distribution service may
+        # return both in the same batch without guaranteeing presentation order.
+        ordered_items = sorted(
+            enumerate(response.items),
+            key=lambda entry: (
+                entry[1].document_type == AdnDocumentType.EVENT,
+                entry[0],
+            ),
+        )
+        for _, item in ordered_items:
             read += 1
             try:
                 status = self._process_item(

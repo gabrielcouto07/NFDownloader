@@ -23,10 +23,10 @@ O aplicativo atualiza o catálogo, consulta o SQLite local e exporta os arquivos
 - PDF oficial opcional, validado antes do cache;
 - exportação local/UNC, atômica, idempotente e organizada;
 - desktop responsivo com progresso/cancelamento;
-- 124 testes automatizados aprovados em checkout limpo;
-- build `dist/FiscalDownloader/FiscalDownloader.exe` gerado e iniciado em smoke test sem processo de navegador.
+- 126 testes automatizados aprovados em checkout limpo;
+- build corrigido `dist-validated/FiscalDownloader/FiscalDownloader.exe` gerado a partir de checkout limpo e iniciado em smoke test sem processo de navegador.
 
-Ainda exige validação acompanhada: a primeira chamada fiscal `/DFe`, carga real, XML/PDF real e teste UNC no compartilhamento do time. O endpoint DANFSe existente está oficialmente anunciado para descontinuação a partir de 15/07/2026; ausência de PDF nunca impede o XML.
+Uma chamada fiscal real ao `/DFe` em Homologação foi validada: HTTP 200, inbox persistida, cursor avançado, 9 NFS-e e 1 evento processados, além da exportação temporária de 9 XMLs válidos. Ainda faltam concluir a carga até o fim da distribuição, testar PDF real e validar um compartilhamento UNC. O endpoint DANFSe existente está oficialmente anunciado para descontinuação a partir de 15/07/2026; ausência de PDF nunca impede o XML.
 
 ## Instalação para desenvolvimento
 
@@ -77,6 +77,7 @@ O padrão é Homologação. Troque para Produção somente depois de concluir o 
 
 - [Arquitetura final](FINAL_ADN_ARCHITECTURE.md)
 - [Endpoints oficiais](OFFICIAL_ENDPOINTS_VALIDATION.md)
+- [Validação real controlada](ADN_RUNTIME_VALIDATION.md)
 - [Certificado Windows](CERTIFICATE_STORE_GUIDE.md)
 - [Primeira carga](FIRST_CATALOG_LOAD_GUIDE.md)
 - [Guia do usuário](USER_GUIDE.md)
