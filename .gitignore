@@ -1,5 +1,7 @@
 # Ambiente local (preencher manualmente)
 .env
+.env.*
+!.env.example
 
 # Python
 __pycache__/
@@ -8,9 +10,13 @@ __pycache__/
 *.so
 .Python
 build/
+build-validated/
+build-final/
 develop-eggs/
 dist/
-downloads/
+dist-validated/
+dist-final/
+/downloads/
 eggs/
 .eggs/
 lib/
@@ -43,9 +49,16 @@ env/
 # Dados locais
 data/xmls/
 data/nfse_runtime/
+data/browser_profile/
+data/downloads_temp/
+data/portal_diagnostics/
 data/*.db
 data/*.db-shm
 data/*.db-wal
+data/*.lock
+*.db
+*.db-shm
+*.db-wal
 logs/
 *.log
 
@@ -54,6 +67,7 @@ certs/
 *.pfx
 *.p12
 *.pem
+*.key
 
 # Temporários
 .pytest_cache/

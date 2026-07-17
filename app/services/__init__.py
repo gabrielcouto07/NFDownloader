@@ -1,3 +1,0 @@
-"""
-Inicializador de services.
-"""
